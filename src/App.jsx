@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Activity, ArrowUp, Bot, Check, ChevronRight, CircleHelp, Code2, Copy, Cpu, FileCode2, Folder, FolderOpen, History, LayoutDashboard, Loader2, MessageSquare, Monitor, PanelLeftClose, Plus, Save, ScanEye, Send, Settings, Shield, Sparkles, Terminal, Trash2, X, Zap } from "lucide-react";
+import { Activity, ArrowUp, Bot, Check, ChevronRight, CircleHelp, Code2, Copy, Cpu, FileCode2, Folder, FolderOpen, History, LayoutDashboard, Loader2, MessageSquare, Monitor, PanelLeftClose, Plus, Save, ScanEye, Send, Settings, Shield, Sparkles, Terminal, Trash2, Wrench, X, Zap } from "lucide-react";
 
 const nav = [["home","Home",LayoutDashboard],["chat","AI Chat",MessageSquare],["projects","Projects",FolderOpen],["agent","Agent",Bot],["editor","Code Editor",Code2],["terminal","Terminal",Terminal],["history","History",History],["models","Models",Cpu]];
 const normalSystem = "You are Syntaxa, a helpful senior software engineering assistant. Give accurate, actionable answers and complete code when requested. Be honest about limitations. Never claim to have edited local files unless the app actually applied the edits.";
@@ -42,6 +42,8 @@ export default function App() {
   const [copied,setCopied]=useState(-1);
   const [agentEvents,setAgentEvents]=useState([]);
   const [agentRunning,setAgentRunning]=useState(false);
+  const [liveFile,setLiveFile]=useState("");
+  const [liveContent,setLiveContent]=useState("");
   const projectRef=useRef(project);
   const selectedFileRef=useRef(selectedFile);
   projectRef.current=project;
@@ -66,9 +68,11 @@ export default function App() {
         const root=projectRef.current;
         if(root){
           try{
+            const latest=await window.syntaxa.readFile(root,event.path);
+            setLiveFile(event.path);
+            setLiveContent(latest);
             setFiles(await window.syntaxa.listFiles(root));
             if(selectedFileRef.current===event.path){
-              const latest=await window.syntaxa.readFile(root,event.path);
               setContent(latest);
               setSavedContent(latest);
             }
@@ -114,6 +118,8 @@ export default function App() {
           await saveFile();
         }
         setAgentEvents([]);
+        setLiveFile("");
+        setLiveContent("");
         setAgentRunning(true);
         const answer=await window.syntaxa.runAgent({
           provider,model,project,
@@ -240,7 +246,7 @@ export default function App() {
             </div>
           </motion.div>}
 
-          {(page==="chat"||page==="agent")&&<motion.div key="chat" className="page chat-page" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-5}} transition={{duration:settings.animations ? 0.18 : 0}}>
+          {(page==="chat"||page==="agent")&&<motion.div key="chat" className={"page chat-page "+(page==="agent"?"agent-page":"")} initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-5}} transition={{duration:settings.animations ? 0.18 : 0}}>
             <div className="chat-heading"><div><div className="eyebrow">{page==="agent"?"PROJECT-AWARE MODE":"YOUR AI WORKSPACE"}</div><h1>{page==="agent"?"Let's build it.":"What are we working on?"}</h1><p>{page==="agent"?"Syntaxa can inspect, edit and save your project as it works.":"Ask a question, explore an idea or solve a coding problem."}</p></div><div className="chat-controls"><select value={settings.provider} onChange={e=>setSettings(s=>({...s,provider:e.target.value}))}><option value="groq">Groq</option><option value="gemini">Gemini</option></select><button className="icon-btn" onClick={newChat}><Plus size={17}/></button></div></div>
             <div className="messages">
               {messages.length===0&&<div className="starter-grid">{[["Build a feature","Help me plan and implement a feature in my project."],["Debug an error","Help me understand and fix this error."],["Explain code","Explain the selected file in plain English."],["Review architecture","Review my project structure and suggest improvements."]].map(item=><button key={item[0]} className="starter-card" onClick={()=>send(item[1],{agent:page==="agent"})}><span>{item[0]}</span><ChevronRight size={15} className="starter-arrow"/><small>{item[1]}</small></button>)}</div>}
@@ -248,8 +254,11 @@ export default function App() {
               {busy&&<div className="message-row assistant"><div className="message-avatar">&lt;/&gt;</div><div className="message-body"><div className="message-meta">Syntaxa <span>Working</span></div><div className="thinking"><span></span><span></span><span></span></div></div></div>}
             </div>
             {page==="agent"&&<div className="agent-live-panel">
-              <div className="agent-live-header"><div><span className="agent-live-pulse"></span><b>Live workspace activity</b><small>{agentRunning?"Agent is working in your project":"Ready for a task"}</small></div><button className="agent-stop-btn" disabled={!agentRunning} onClick={()=>window.syntaxa.cancelAgent()}><X size={14}/> Stop agent</button></div>
-              <div className="agent-event-list">{agentEvents.length?agentEvents.slice(-7).reverse().map((event,index)=><div className="agent-event-row" key={index}><span className={"agent-event-icon "+event.event}>{event.event==="file_changed"?<Save size={13}/>:event.event==="tool_started"?<Wrench size={13}/>:event.event==="task_finished"?<Check size={13}/>:event.event==="command_started"?<Terminal size={13}/>:<Activity size={13}/>}</span><span className="agent-event-label">{event.label||event.message||event.event}</span><small>{new Date(event.timestamp||Date.now()).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</small></div>):<div className="agent-event-empty">When Syntaxa reads, writes or tests your project, each action will appear here.</div>}</div>
+              <div className="agent-live-header"><div><span className={"agent-live-pulse "+(agentRunning?"active":"")}></span><div className="agent-live-heading-copy"><b>Live workspace</b><small>{agentRunning?"Changes are saved as the agent works":"Ready for a task · open a project to begin"}</small></div></div><button className="agent-stop-btn" disabled={!agentRunning} onClick={()=>window.syntaxa.cancelAgent()}><X size={14}/> Stop agent</button></div>
+              <div className="agent-live-grid">
+                <section className="agent-activity-pane"><div className="agent-pane-title"><span>ACTIVITY</span><small>{agentEvents.length} events</small></div><div className="agent-event-list">{agentEvents.length?agentEvents.slice(-8).reverse().map((event,index)=><div className="agent-event-row" key={index}><span className={"agent-event-icon "+event.event}>{event.event==="file_changed"?<Save size={13}/>:event.event==="tool_started"?<Wrench size={13}/>:event.event==="task_finished"?<Check size={13}/>:event.event==="command_started"?<Terminal size={13}/>:<Activity size={13}/>}</span><span className="agent-event-label">{event.label||event.message||event.event}</span><small>{new Date(event.timestamp||Date.now()).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</small></div>):<div className="agent-event-empty">File reads, saves and test runs will appear here while Syntaxa works.</div>}</div></section>
+                <section className="agent-preview-pane"><div className="agent-pane-title"><span>LIVE FILE PREVIEW</span><small>{liveFile||"Waiting for first edit"}</small></div>{liveFile?<Editor height="238px" theme="vs-dark" language={lang(liveFile)} value={liveContent} options={{readOnly:true,minimap:{enabled:false},wordWrap:"on",automaticLayout:true,scrollBeyondLastLine:false,padding:{top:12},fontSize:12,fontFamily:"Cascadia Code, Consolas, monospace",lineNumbers:"on"}}/>:<div className="agent-preview-empty"><Code2 size={22}/><b>Your code changes will show here</b><span>When Syntaxa saves a file, its latest contents appear in this preview.</span></div>}</section>
+              </div>
             </div>}
             <div className="composer-wrap"><div className="composer"><textarea value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send(input,{agent:page==="agent"});}}} placeholder={page==="agent"?"Describe what you want built or changed in your open project...":"Message Syntaxa..."} rows={2}/><div className="composer-bottom"><div className="composer-hints"><span><kbd>Enter</kbd> to send</span><span><kbd>Shift + Enter</kbd> for new line</span>{rootName&&<span className="context-label"><Folder size={12}/>{rootName}</span>}</div><button className="send-btn" disabled={busy||!input.trim()} onClick={()=>send(input,{agent:page==="agent"})}>{busy?<Loader2 className="spin" size={17}/>:<Send size={17}/>}</button></div></div><div className="disclaimer">AI can make mistakes. Review generated code before using it.</div></div>
           </motion.div>}
