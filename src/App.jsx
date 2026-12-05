@@ -101,7 +101,10 @@ export default function App() {
     const prompt=text.trim();
     if(!prompt||busy)return;
     if(!window.syntaxa){setError("Launch Syntaxa as a desktop app to use local tools.");return;}
-    const agent=Boolean(options.agent);
+    const codingAction=/\b(edit|modify|change|update|create|add|implement|fix|refactor|rewrite|remove|delete|write|build)\b/i.test(prompt);
+    const projectTarget=/\b(file|files|folder|project|repository|repo|code|component|function|bug|feature|app|website|script|source|program)\b/i.test(prompt);
+    const agent=Boolean(options.agent)||(codingAction&&projectTarget);
+    if(agent&&page!=="agent")setPage("agent");
     const next=messages.concat([{role:"user",content:prompt,time:Date.now()}]);
     setMessages(next);setInput("");setBusy(true);setError("");setPrepared(null);
     const provider=options.provider||settings.provider;
@@ -182,7 +185,7 @@ export default function App() {
       <div className="brand-row"><div className="brand-mark">&lt;/&gt;</div>{!collapsed&&<div className="brand-copy"><b>SYNTAXA</b><span>AI DEVELOPER</span></div>}<button className="icon-btn collapse-btn" onClick={()=>setCollapsed(v=>!v)} title="Collapse sidebar"><PanelLeftClose size={16}/></button></div>
       <button className="new-chat" onClick={newChat}><Plus size={16}/>{!collapsed&&"New conversation"}</button>
       {!collapsed&&<div className="nav-label">WORKSPACE</div>}
-      <nav className="nav-list">{nav.map(item=>{const Icon=item[2];return <button key={item[0]} className={"nav-item "+(page===item[0]?"active":"")} onClick={()=>setPage(item[0])} title={item[1]}><Icon size={17}/>{!collapsed&&<span>{item[1]}</span>}{!collapsed&&item[0]==="agent"&&<span className="nav-tag">BETA</span>}</button>;})}</nav>
+      <nav className="nav-list">{nav.map(item=>{const Icon=item[2];return <button key={item[0]} className={"nav-item "+(page===item[0]?"active":"")} onClick={()=>setPage(item[0])} title={item[1]}><Icon size={17}/>{!collapsed&&<span>{item[1]}</span>}{!collapsed&&item[0]==="agent"&&<span className="nav-tag">LIVE</span>}</button>;})}</nav>
       <div className="sidebar-bottom">
         <button className={"nav-item "+(page==="settings"?"active":"")} onClick={()=>setPage("settings")}><Settings size={17}/>{!collapsed&&"Settings"}</button>
         <button className={"nav-item "+(page==="account"?"active":"")} onClick={()=>setPage("account")}><div className="avatar small">{profile.initials||"D"}</div>{!collapsed&&"Account"}</button>
