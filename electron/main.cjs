@@ -56,6 +56,8 @@ app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(
 ipcMain.handle("app:version", () => app.getVersion());
 ipcMain.handle("settings:get", async () => {
   const value = await readSettingsFile();
+  const groqFromEnvironment = Boolean(process.env.GROQ_API_KEY);
+  const geminiFromEnvironment = Boolean(process.env.GEMINI_API_KEY);
   return {
     provider: value.provider || "groq",
     groqModel: value.groqModel || "openai/gpt-oss-120b",
@@ -63,8 +65,10 @@ ipcMain.handle("settings:get", async () => {
     theme: value.theme || "dark",
     animations: value.animations !== false,
     fontSize: value.fontSize || 14,
-    groqConfigured: Boolean(value.groqKey),
-    geminiConfigured: Boolean(value.geminiKey)
+    groqConfigured: groqFromEnvironment || Boolean(value.groqKey),
+    geminiConfigured: geminiFromEnvironment || Boolean(value.geminiKey),
+    groqKeySource: groqFromEnvironment ? "environment" : (value.groqKey ? "device" : "missing"),
+    geminiKeySource: geminiFromEnvironment ? "environment" : (value.geminiKey ? "device" : "missing")
   };
 });
 ipcMain.handle("settings:save", async (_event, updates) => {
@@ -85,7 +89,9 @@ ipcMain.handle("settings:key", async (_event, provider, key) => {
 });
 
 async function requestGroq(config, payload) {
-  const key = decryptKey(config.groqKey);
+  // Environment variables override the encrypted per-device key.
+  // GitHub Actions secrets are not automatically available to installed desktop apps.
+  const key = process.env.GROQ_API_KEY || decryptKey(config.groqKey);
   if (!key) throw new Error("Groq API key is missing. Add it in Settings → AI providers.");
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
@@ -101,7 +107,8 @@ async function requestGroq(config, payload) {
   return (data.choices && data.choices[0] && data.choices[0].message.content) || "The model returned an empty response.";
 }
 async function requestGemini(config, payload) {
-  const key = decryptKey(config.geminiKey);
+  // Environment variables override the encrypted per-device key.
+  const key = process.env.GEMINI_API_KEY || decryptKey(config.geminiKey);
   if (!key) throw new Error("Gemini API key is missing. Add it in Settings → AI providers.");
   const messages = (payload.messages || []).filter(message => message.role !== "system").map(message => ({
     role: message.role === "assistant" ? "model" : "user",
