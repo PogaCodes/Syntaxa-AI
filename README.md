@@ -44,3 +44,12 @@ Open Settings → AI providers and paste your own Groq and/or Gemini API keys. K
 - File reads/writes are restricted to the currently opened project folder.
 - Screen capture requires confirmation before the screenshot is sent to Gemini.
 - This is an early functional foundation; it does not provide unlimited model usage. Provider rate limits and billing still apply.
+
+
+## API key configuration
+
+The installed desktop app uses one of two safe local options:
+1. Paste keys into **Settings → AI providers**. Syntaxa encrypts the saved keys with Electron `safeStorage` on that Windows PC.
+2. For local developer runs, set the Windows process environment variables `GROQ_API_KEY` and/or `GEMINI_API_KEY` before launching Syntaxa. Environment variables take precedence over locally saved keys.
+
+**GitHub Actions repository secrets are only exposed to GitHub Actions workflow runs.** They do not travel with a downloaded installer and must never be embedded in the public EXE. The repository secrets are useful for CI workflows or a separately deployed private backend; the desktop build intentionally does not copy them into the installer.
