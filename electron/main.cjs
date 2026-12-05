@@ -161,8 +161,18 @@ function emitAgent(event, data) {
 function ensureAgentRunning(controller) {
   if (controller.signal.aborted) throw new Error("Agent stopped by user.");
 }
+function isSensitiveAgentPath(relativePath) {
+  const normalized=String(relativePath||"").replaceAll("\\\\","/").toLowerCase();
+  const segments=normalized.split("/");
+  const base=segments[segments.length-1]||"";
+  return segments.some(part=>part===".env"||part.startsWith(".env.")||part===".ssh"||part===".aws"||part==="secrets") ||
+    [".netrc",".npmrc",".pypirc",".git-credentials","id_rsa","id_ed25519","credentials.json","secrets.json"].includes(base) ||
+    /\\.(pem|key|p12|pfx|keystore)$/i.test(base);
+}
+
 async function resolveAgentFile(root, relativePath) {
   if (typeof relativePath !== "string" || !relativePath.trim()) throw new Error("A relative file path is required.");
+  if (isSensitiveAgentPath(relativePath)) throw new Error("Syntaxa cannot access credential or secret files.");
   const normalized = relativePath.replaceAll("\\", "/");
   const parts = normalized.split("/");
   if (path.isAbsolute(relativePath) || /^[a-z]:/i.test(relativePath) || parts.some(part => !part || part === "." || part === "..") || normalized.includes("\0")) {
@@ -189,7 +199,7 @@ async function listAgentFiles(root) {
     const entries = await fs.readdir(directory, { withFileTypes: true });
     entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (ignored.has(entry.name) || entry.name === ".git" || entry.name === ".syntaxa-backups") continue;
+      if (ignored.has(entry.name) || entry.name === ".git" || entry.name === ".syntaxa-backups" || isSensitiveAgentPath(path.join(relative, entry.name))) continue;
       if (entry.isSymbolicLink()) continue;
       const rel = path.join(relative, entry.name).replaceAll("\\", "/");
       output.push({ path: rel, type: entry.isDirectory() ? "directory" : "file" });
