@@ -34,7 +34,7 @@ export default function App() {
   const [error,setError]=useState("");
   const [shell,setShell]=useState("cmd");
   const [command,setCommand]=useState("");
-  const [terminalText,setTerminalText]=useState("Syntaxa Terminal\\nOpen a project folder to begin.\\n");
+  const [terminalText,setTerminalText]=useState("Syntaxa Terminal\nOpen a project folder to begin.\n");
   const [profile,setProfile]=useState(localValue("syntaxa.profile",{name:"Developer",initials:"D"}));
   const [version,setVersion]=useState("0.1.0");
   const [collapsed,setCollapsed]=useState(false);
@@ -99,8 +99,8 @@ export default function App() {
     if(!project){setError("Open a project folder before using the terminal.");return;}
     if(!command.trim())return;
     if(!window.confirm("Run this command in the opened project?\\n\\n"+command))return;
-    const current=command;setCommand("");setTerminalText(v=>v+"\\n> "+current+"\\n");
-    try{const result=await window.syntaxa.runCommand(project,shell,current);setTerminalText(v=>v+result.output+"\\n[exit code: "+result.exitCode+"]\\n");}
+    const current=command;setCommand("");setTerminalText(v=>v+"\n> "+current+"\n");
+    try{const result=await window.syntaxa.runCommand(project,shell,current);setTerminalText(v=>v+result.output+"\n[exit code: "+result.exitCode+"]\n");}
     catch(e){setTerminalText(v=>v+e.message+"\\n");}
   }
   async function saveSettings(){
@@ -137,14 +137,14 @@ export default function App() {
       <div className="content">
         {error&&<div className="error-banner"><CircleHelp size={16}/><span>{error}</span><button onClick={()=>setError("")}><X size={15}/></button></div>}
         <AnimatePresence mode="wait">
-          {page==="home"&&<motion.div key="home" className="page home-page" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-5}} transition={{duration:settings.animations?.18:0}}>
+          {page==="home"&&<motion.div key="home" className="page home-page" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-5}} transition={{duration:settings.animations ? 0.18 : 0}}>
             <div className="hero"><div className="eyebrow"><span className="eyebrow-line"></span> YOUR DEVELOPMENT WORKSPACE</div><h1>Build something<br/><span>remarkable.</span></h1><p>One workspace for thinking, coding, debugging and shipping.</p><div className="hero-actions"><button className="primary-btn" onClick={()=>setPage("chat")}><MessageSquare size={16}/> Start chatting</button><button className="secondary-btn" onClick={chooseProject}><FolderOpen size={16}/> Open a project</button></div></div>
             <div className="section-heading"><div><span className="eyebrow">WORKSPACE</span><h2>Get things done</h2></div><span className="muted small-text">Your tools, one place</span></div>
             <div className="feature-grid">{[["AI Chat","Ask questions and write code.",MessageSquare,"chat"],["Agent","Prepare code changes for review.",Bot,"agent"],["Projects","Browse and edit local files.",FolderOpen,"projects"],["Terminal","Run approved CMD or PowerShell commands.",Terminal,"terminal"]].map(item=>{const Icon=item[2];return <button className="feature-card" key={item[3]} onClick={()=>setPage(item[3])}><div className="feature-icon"><Icon size={19}/></div><div><h3>{item[0]}</h3><p>{item[1]}</p></div><ChevronRight size={16} className="feature-arrow"/></button>;})}</div>
             <div className="bottom-note"><Shield size={15}/> API keys are encrypted locally. Terminal commands require confirmation.</div>
           </motion.div>}
 
-          {(page==="chat"||page==="agent")&&<motion.div key="chat" className="page chat-page" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-5}} transition={{duration:settings.animations?.18:0}}>
+          {(page==="chat"||page==="agent")&&<motion.div key="chat" className="page chat-page" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-5}} transition={{duration:settings.animations ? 0.18 : 0}}>
             <div className="chat-heading"><div><div className="eyebrow">{page==="agent"?"PROJECT-AWARE MODE":"YOUR AI WORKSPACE"}</div><h1>{page==="agent"?"Let's build it.":"What are we working on?"}</h1><p>{page==="agent"?"Ask Syntaxa to inspect your project and prepare changes for review.":"Ask a question, explore an idea or solve a coding problem."}</p></div><div className="chat-controls"><select value={settings.provider} onChange={e=>setSettings(s=>({...s,provider:e.target.value}))}><option value="groq">Groq</option><option value="gemini">Gemini</option></select><button className="icon-btn" onClick={newChat}><Plus size={17}/></button></div></div>
             <div className="messages">
               {messages.length===0&&<div className="starter-grid">{[["Build a feature","Help me plan and implement a feature in my project."],["Debug an error","Help me understand and fix this error."],["Explain code","Explain the selected file in plain English."],["Review architecture","Review my project structure and suggest improvements."]].map(item=><button key={item[0]} className="starter-card" onClick={()=>send(item[1],{agent:page==="agent"})}><span>{item[0]}</span><ChevronRight size={15} className="starter-arrow"/><small>{item[1]}</small></button>)}</div>}
