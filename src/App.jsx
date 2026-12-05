@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Activity, ArrowUp, Bot, Check, ChevronRight, CircleHelp, Code2, Copy, Cpu, FileCode2, Folder, FolderOpen, History, LayoutDashboard, Loader2, MessageSquare, Monitor, PanelLeftClose, Plus, Save, ScanEye, Send, Settings, Shield, Sparkles, Terminal, Trash2, X, Zap } from "lucide-react";
@@ -40,6 +40,12 @@ export default function App() {
   const [collapsed,setCollapsed]=useState(false);
   const [prepared,setPrepared]=useState(null);
   const [copied,setCopied]=useState(-1);
+  const [agentEvents,setAgentEvents]=useState([]);
+  const [agentRunning,setAgentRunning]=useState(false);
+  const projectRef=useRef(project);
+  const selectedFileRef=useRef(selectedFile);
+  projectRef.current=project;
+  selectedFileRef.current=selectedFile;
 
   useEffect(()=>{
     if(window.syntaxa){
@@ -52,6 +58,27 @@ export default function App() {
   useEffect(()=>localStorage.setItem("syntaxa.messages",JSON.stringify(messages.slice(-120))),[messages]);
   useEffect(()=>localStorage.setItem("syntaxa.profile",JSON.stringify(profile)),[profile]);
   useEffect(()=>{document.documentElement.dataset.theme=settings.theme||"dark";},[settings.theme]);
+  useEffect(()=>{
+    if(!window.syntaxa?.onAgentEvent)return;
+    return window.syntaxa.onAgentEvent(async event=>{
+      setAgentEvents(previous=>previous.concat([event]).slice(-40));
+      if(event.event==="file_changed"){
+        const root=projectRef.current;
+        if(root){
+          try{
+            setFiles(await window.syntaxa.listFiles(root));
+            if(selectedFileRef.current===event.path){
+              const latest=await window.syntaxa.readFile(root,event.path);
+              setContent(latest);
+              setSavedContent(latest);
+            }
+          }catch(error){setError(error.message);}
+        }
+      }
+      if(event.event==="task_finished"||event.event==="task_error")setAgentRunning(false);
+    });
+  },[]);
+
 
   async function refresh(root=project){if(!root||!window.syntaxa)return;try{setFiles(await window.syntaxa.listFiles(root));}catch(e){setError(e.message);}}
   async function chooseProject(){
@@ -67,22 +94,49 @@ export default function App() {
     catch(e){setError(e.message);}
   }
   async function send(text=input,options={}){
-    const prompt=text.trim();if(!prompt||busy)return;
+    const prompt=text.trim();
+    if(!prompt||busy)return;
     if(!window.syntaxa){setError("Launch Syntaxa as a desktop app to use local tools.");return;}
     const agent=Boolean(options.agent);
     const next=messages.concat([{role:"user",content:prompt,time:Date.now()}]);
     setMessages(next);setInput("");setBusy(true);setError("");setPrepared(null);
-    const tree=files.map(f=>(f.directory?"[folder] ":"[file] ")+f.path).join("\\n");
-    const context=project?"\\n\\nOpened project: "+project+"\\nProject tree:\\n"+tree+(selectedFile?"\\n\\nSelected file: "+selectedFile+"\\nCurrent contents:\\n"+content.slice(0,16000):""):"";
-    const history=[{role:"system",content:(agent?agentSystem:normalSystem)+context}].concat(next.slice(-24).map(m=>({role:m.role,content:m.content})));
     const provider=options.provider||settings.provider;
     const model=provider==="gemini"?settings.geminiModel:settings.groqModel;
     try{
-      const answer=await window.syntaxa.chat({provider,model,messages:history,imageBase64:options.imageBase64});
-      setMessages(old=>old.concat([{role:"assistant",content:answer,time:Date.now()}]));
-      if(agent)setPrepared(parseAgent(answer));
-    }catch(e){setMessages(old=>old.concat([{role:"assistant",content:"I couldn't complete that request: "+e.message,time:Date.now()}]));setError(e.message);}
-    finally{setBusy(false);}
+      if(agent){
+        if(!project){
+          setMessages(old=>old.concat([{role:"assistant",content:"Open a project folder first so I can inspect and edit real files. You can still ask me general coding questions in AI Chat.",time:Date.now()}]));
+          return;
+        }
+        if(dirty && selectedFile){
+          const shouldSave=window.confirm("The selected editor file has unsaved changes. Save them before the agent starts?");
+          if(!shouldSave) throw new Error("Agent task cancelled so your unsaved editor changes are not overwritten.");
+          await saveFile();
+        }
+        setAgentEvents([]);
+        setAgentRunning(true);
+        const answer=await window.syntaxa.runAgent({
+          provider,model,project,
+          selectedFile:selectedFile||"",
+          selectedContent:selectedFile?content:"",
+          messages:next.slice(-24).map(m=>({role:m.role,content:m.content}))
+        });
+        setMessages(old=>old.concat([{role:"assistant",content:answer,time:Date.now()}]));
+        await refresh(project);
+      }else{
+        const tree=files.map(f=>(f.directory?"[folder] ":"[file] ")+f.path).join("\n");
+        const context=project?"\n\nOpened project: "+project+"\nProject tree:\n"+tree+(selectedFile?"\n\nSelected file: "+selectedFile+"\nCurrent contents:\n"+content.slice(0,16000):""):"";
+        const history=[{role:"system",content:normalSystem+context}].concat(next.slice(-24).map(m=>({role:m.role,content:m.content})));
+        const answer=await window.syntaxa.chat({provider,model,messages:history,imageBase64:options.imageBase64});
+        setMessages(old=>old.concat([{role:"assistant",content:answer,time:Date.now()}]));
+      }
+    }catch(error){
+      setMessages(old=>old.concat([{role:"assistant",content:"I couldn't complete that request: "+error.message,time:Date.now()}]));
+      setError(error.message);
+    }finally{
+      setBusy(false);
+      setAgentRunning(false);
+    }
   }
   async function vision(){
     if(!window.confirm("Capture your current screen and send it to Gemini for analysis?"))return;
@@ -138,21 +192,66 @@ export default function App() {
         {error&&<div className="error-banner"><CircleHelp size={16}/><span>{error}</span><button onClick={()=>setError("")}><X size={15}/></button></div>}
         <AnimatePresence mode="wait">
           {page==="home"&&<motion.div key="home" className="page home-page" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-5}} transition={{duration:settings.animations ? 0.18 : 0}}>
-            <div className="hero"><div className="eyebrow"><span className="eyebrow-line"></span> YOUR DEVELOPMENT WORKSPACE</div><h1>Build something<br/><span>remarkable.</span></h1><p>One workspace for thinking, coding, debugging and shipping.</p><div className="hero-actions"><button className="primary-btn" onClick={()=>setPage("chat")}><MessageSquare size={16}/> Start chatting</button><button className="secondary-btn" onClick={chooseProject}><FolderOpen size={16}/> Open a project</button></div></div>
-            <div className="section-heading"><div><span className="eyebrow">WORKSPACE</span><h2>Get things done</h2></div><span className="muted small-text">Your tools, one place</span></div>
-            <div className="feature-grid">{[["AI Chat","Ask questions and write code.",MessageSquare,"chat"],["Agent","Prepare code changes for review.",Bot,"agent"],["Projects","Browse and edit local files.",FolderOpen,"projects"],["Terminal","Run approved CMD or PowerShell commands.",Terminal,"terminal"]].map(item=>{const Icon=item[2];return <button className="feature-card" key={item[3]} onClick={()=>setPage(item[3])}><div className="feature-icon"><Icon size={19}/></div><div><h3>{item[0]}</h3><p>{item[1]}</p></div><ChevronRight size={16} className="feature-arrow"/></button>;})}</div>
-            <div className="bottom-note"><Shield size={15}/> API keys are encrypted locally. Terminal commands require confirmation.</div>
+            <section className="home-hero">
+              <div className="home-hero-copy">
+                <div className="eyebrow"><span className="eyebrow-line"></span> SYNTAXA DEVELOPMENT STUDIO</div>
+                <h1>Good to see you, <span>{(profile.name||"Developer").split(" ")[0]}.</span></h1>
+                <p>Your workspace is ready. What are we building today?</p>
+                <div className="hero-actions"><button className="primary-btn" onClick={()=>setPage("agent")}><Bot size={16}/> Start coding task</button><button className="secondary-btn" onClick={()=>setPage("chat")}><MessageSquare size={16}/> Ask Syntaxa</button></div>
+              </div>
+              <div className="home-hero-mark"><div className="home-mark-symbol">&lt;/&gt;</div><div className="home-mark-word">SYNTAXA <span>AI</span></div><small>BUILD • DEBUG • CREATE</small></div>
+            </section>
+            <div className="dashboard-layout">
+              <div className="dashboard-main">
+                <div className="section-heading dashboard-section-heading"><div><span className="eyebrow">GET STARTED</span><h2>Choose your next move</h2></div><span className="muted small-text">Your tools, one place</span></div>
+                <div className="quick-grid">
+                  <button className="quick-card quick-card-featured" onClick={()=>setPage("agent")}><div className="quick-card-top"><div className="quick-icon"><Bot size={20}/></div><span className="quick-kicker">MOST POWERFUL</span></div><h3>Code with Agent</h3><p>Let Syntaxa inspect your project, edit files live and run approved commands.</p><span className="quick-link">Start an agent task <ChevronRight size={15}/></span></button>
+                  <button className="quick-card" onClick={()=>setPage("projects")}><div className="quick-icon"><FolderOpen size={20}/></div><h3>Open a project</h3><p>Browse folders, inspect source files and open them in the editor.</p><span className="quick-link">Open workspace <ChevronRight size={15}/></span></button>
+                  <button className="quick-card" onClick={()=>setPage("chat")}><div className="quick-icon"><MessageSquare size={20}/></div><h3>Ask a question</h3><p>Brainstorm ideas, explain code or work through a technical problem.</p><span className="quick-link">Start conversation <ChevronRight size={15}/></span></button>
+                  <button className="quick-card" onClick={()=>setPage("terminal")}><div className="quick-icon"><Terminal size={20}/></div><h3>Open terminal</h3><p>Run project scripts in CMD or PowerShell with approval prompts.</p><span className="quick-link">Open terminal <ChevronRight size={15}/></span></button>
+                </div>
+                <div className="section-heading dashboard-section-heading lower-heading"><div><span className="eyebrow">WORKSPACE</span><h2>{project?"Current project":"Your project"}</h2></div><button className="text-action" onClick={chooseProject}>{project?"Change project":"Open project"} <ArrowUp size={13}/></button></div>
+                <div className="project-overview">
+                  <div className="project-overview-icon"><FolderOpen size={22}/></div>
+                  <div className="project-overview-copy"><b>{project?rootName:"No project open"}</b><span>{project?project:"Open a local folder to let Syntaxa read and edit its files."}</span></div>
+                  <div className="project-overview-meta">{project?<><span className="status-dot healthy"></span>{files.length} items indexed</>:"LOCAL WORKSPACE"}</div>
+                  <button className="subtle-icon-btn" onClick={chooseProject}><ChevronRight size={17}/></button>
+                </div>
+                <div className="section-heading dashboard-section-heading lower-heading"><div><span className="eyebrow">ACTIVITY</span><h2>Latest agent activity</h2></div><button className="text-action" onClick={()=>setPage("agent")}>Open agent <ChevronRight size={13}/></button></div>
+                <div className="activity-overview">
+                  {agentEvents.length?agentEvents.slice(-3).reverse().map((event,index)=><div className="activity-overview-row" key={index}><span className={"activity-dot "+event.event}></span><span>{event.label||event.message||event.event}</span><small>{new Date(event.timestamp||Date.now()).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</small></div>):<div className="activity-empty"><Activity size={16}/><span>Your agent activity will appear here when you start a task.</span></div>}
+                </div>
+              </div>
+              <aside className="dashboard-side">
+                <section className="side-panel">
+                  <div className="side-panel-heading"><span className="eyebrow">AI CONNECTIONS</span><span className="side-live"><i></i> LOCAL</span></div>
+                  <div className="provider-row"><div className="provider-avatar groq-avatar">G</div><div className="provider-row-copy"><b>Groq</b><span>Fast inference</span></div><span className={"connection-state "+(settings.groqConfigured?"online":"offline")}>{settings.groqConfigured?"Ready":"Not set"}</span></div>
+                  <div className="provider-row"><div className="provider-avatar gemini-avatar">✦</div><div className="provider-row-copy"><b>Google Gemini</b><span>Reasoning & vision</span></div><span className={"connection-state "+(settings.geminiConfigured?"online":"offline")}>{settings.geminiConfigured?"Ready":"Not set"}</span></div>
+                  <button className="panel-action" onClick={()=>setPage("settings")}>Manage providers <ChevronRight size={14}/></button>
+                </section>
+                <section className="side-panel project-side-panel">
+                  <div className="side-panel-heading"><span className="eyebrow">ACTIVE MODEL</span><Cpu size={15}/></div>
+                  <div className="active-model-name">{settings.provider==="gemini"?"Google Gemini":"Groq"}</div>
+                  <div className="active-model-id">{settings.provider==="gemini"?settings.geminiModel:settings.groqModel}</div>
+                  <button className="panel-action" onClick={()=>setPage("models")}>Change model <ChevronRight size={14}/></button>
+                </section>
+                <div className="privacy-panel"><Shield size={16}/><div><b>Your code stays on your PC</b><span>Files are handled locally. API requests go directly to your selected AI provider.</span></div></div>
+              </aside>
+            </div>
           </motion.div>}
 
           {(page==="chat"||page==="agent")&&<motion.div key="chat" className="page chat-page" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-5}} transition={{duration:settings.animations ? 0.18 : 0}}>
-            <div className="chat-heading"><div><div className="eyebrow">{page==="agent"?"PROJECT-AWARE MODE":"YOUR AI WORKSPACE"}</div><h1>{page==="agent"?"Let's build it.":"What are we working on?"}</h1><p>{page==="agent"?"Ask Syntaxa to inspect your project and prepare changes for review.":"Ask a question, explore an idea or solve a coding problem."}</p></div><div className="chat-controls"><select value={settings.provider} onChange={e=>setSettings(s=>({...s,provider:e.target.value}))}><option value="groq">Groq</option><option value="gemini">Gemini</option></select><button className="icon-btn" onClick={newChat}><Plus size={17}/></button></div></div>
+            <div className="chat-heading"><div><div className="eyebrow">{page==="agent"?"PROJECT-AWARE MODE":"YOUR AI WORKSPACE"}</div><h1>{page==="agent"?"Let's build it.":"What are we working on?"}</h1><p>{page==="agent"?"Syntaxa can inspect, edit and save your project as it works.":"Ask a question, explore an idea or solve a coding problem."}</p></div><div className="chat-controls"><select value={settings.provider} onChange={e=>setSettings(s=>({...s,provider:e.target.value}))}><option value="groq">Groq</option><option value="gemini">Gemini</option></select><button className="icon-btn" onClick={newChat}><Plus size={17}/></button></div></div>
             <div className="messages">
               {messages.length===0&&<div className="starter-grid">{[["Build a feature","Help me plan and implement a feature in my project."],["Debug an error","Help me understand and fix this error."],["Explain code","Explain the selected file in plain English."],["Review architecture","Review my project structure and suggest improvements."]].map(item=><button key={item[0]} className="starter-card" onClick={()=>send(item[1],{agent:page==="agent"})}><span>{item[0]}</span><ChevronRight size={15} className="starter-arrow"/><small>{item[1]}</small></button>)}</div>}
               {messages.map((m,i)=><div className={"message-row "+m.role} key={i}><div className="message-avatar">{m.role==="assistant"?<span>&lt;/&gt;</span>:(profile.initials||"D")}</div><div className="message-body"><div className="message-meta">{m.role==="assistant"?"Syntaxa":profile.name}<span>{new Date(m.time).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</span></div><pre className="message-text">{m.content}</pre></div><button className="copy-btn" onClick={()=>{navigator.clipboard.writeText(m.content);setCopied(i);setTimeout(()=>setCopied(-1),1000)}}>{copied===i?<Check size={14}/>:<Copy size={14}/>}</button></div>)}
               {busy&&<div className="message-row assistant"><div className="message-avatar">&lt;/&gt;</div><div className="message-body"><div className="message-meta">Syntaxa <span>Working</span></div><div className="thinking"><span></span><span></span><span></span></div></div></div>}
             </div>
-            {prepared&&<div className="agent-apply"><div><b>{prepared.summary||"Syntaxa prepared project changes."}</b><span>{prepared.files.length} file(s) ready to apply</span></div><button className="primary-btn" onClick={applyChanges}><Check size={15}/> Review & apply</button></div>}
-            <div className="composer-wrap"><div className="composer"><textarea value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send(input,{agent:page==="agent"});}}} placeholder={page==="agent"?"Describe the changes you want Syntaxa to prepare...":"Message Syntaxa..."} rows={2}/><div className="composer-bottom"><div className="composer-hints"><span><kbd>Enter</kbd> to send</span><span><kbd>Shift + Enter</kbd> for new line</span>{rootName&&<span className="context-label"><Folder size={12}/>{rootName}</span>}</div><button className="send-btn" disabled={busy||!input.trim()} onClick={()=>send(input,{agent:page==="agent"})}>{busy?<Loader2 className="spin" size={17}/>:<Send size={17}/>}</button></div></div><div className="disclaimer">AI can make mistakes. Review generated code before using it.</div></div>
+            {page==="agent"&&<div className="agent-live-panel">
+              <div className="agent-live-header"><div><span className="agent-live-pulse"></span><b>Live workspace activity</b><small>{agentRunning?"Agent is working in your project":"Ready for a task"}</small></div><button className="agent-stop-btn" disabled={!agentRunning} onClick={()=>window.syntaxa.cancelAgent()}><X size={14}/> Stop agent</button></div>
+              <div className="agent-event-list">{agentEvents.length?agentEvents.slice(-7).reverse().map((event,index)=><div className="agent-event-row" key={index}><span className={"agent-event-icon "+event.event}>{event.event==="file_changed"?<Save size={13}/>:event.event==="tool_started"?<Wrench size={13}/>:event.event==="task_finished"?<Check size={13}/>:event.event==="command_started"?<Terminal size={13}/>:<Activity size={13}/>}</span><span className="agent-event-label">{event.label||event.message||event.event}</span><small>{new Date(event.timestamp||Date.now()).toLocaleTimeString([],{hour:"2-digit",minute:"2-digit",second:"2-digit"})}</small></div>):<div className="agent-event-empty">When Syntaxa reads, writes or tests your project, each action will appear here.</div>}</div>
+            </div>}
+            <div className="composer-wrap"><div className="composer"><textarea value={input} onChange={e=>setInput(e.target.value)} onKeyDown={e=>{if(e.key==="Enter"&&!e.shiftKey){e.preventDefault();send(input,{agent:page==="agent"});}}} placeholder={page==="agent"?"Describe what you want built or changed in your open project...":"Message Syntaxa..."} rows={2}/><div className="composer-bottom"><div className="composer-hints"><span><kbd>Enter</kbd> to send</span><span><kbd>Shift + Enter</kbd> for new line</span>{rootName&&<span className="context-label"><Folder size={12}/>{rootName}</span>}</div><button className="send-btn" disabled={busy||!input.trim()} onClick={()=>send(input,{agent:page==="agent"})}>{busy?<Loader2 className="spin" size={17}/>:<Send size={17}/>}</button></div></div><div className="disclaimer">AI can make mistakes. Review generated code before using it.</div></div>
           </motion.div>}
 
           {(page==="projects"||page==="editor")&&<motion.div key="projects" className="page project-page" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-5}}>
