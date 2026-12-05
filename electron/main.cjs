@@ -2,6 +2,8 @@ const { app, BrowserWindow, ipcMain, dialog, desktopCapturer, safeStorage } = re
 const path = require("node:path");
 const fs = require("node:fs/promises");
 const { spawn } = require("node:child_process");
+const crypto = require("node:crypto");
+const activeAgents = new Map();
 
 const isDev = !app.isPackaged;
 let mainWindow;
@@ -133,6 +135,262 @@ ipcMain.handle("ai:chat", async (_event, payload) => {
   const config = await readSettingsFile();
   const provider = payload.provider || config.provider || "groq";
   return provider === "gemini" ? requestGemini(config, payload) : requestGroq(config, payload);
+});
+
+
+
+const GROQ_AGENT_TOOLS = [
+  { type: "function", function: { name: "list_project_files", description: "List files and folders in the currently opened project. Use this before editing unfamiliar projects.", parameters: { type: "object", properties: {}, required: [] } } },
+  { type: "function", function: { name: "read_project_file", description: "Read a text file from the opened project. The path must be relative to the project root.", parameters: { type: "object", properties: { path: { type: "string", description: "Relative file path" } }, required: ["path"] } } },
+  { type: "function", function: { name: "write_project_file", description: "Create or directly update a text file in the opened project. Changes are saved immediately and appear in the user's editor. Existing files are backed up first. Never use this for files outside the project.", parameters: { type: "object", properties: { path: { type: "string", description: "Relative file path" }, content: { type: "string", description: "Complete file contents to save" } }, required: ["path", "content"] } } },
+  { type: "function", function: { name: "run_project_command", description: "Run a command in the opened project. The app will ask the user to approve it before execution.", parameters: { type: "object", properties: { command: { type: "string", description: "Command to execute" }, shell: { type: "string", enum: ["cmd", "powershell"], description: "Windows command shell" } }, required: ["command", "shell"] } } }
+];
+
+const GEMINI_AGENT_TOOLS = [{
+  functionDeclarations: [
+    { name: "list_project_files", description: "List files and folders in the opened project.", parameters: { type: "OBJECT", properties: {} } },
+    { name: "read_project_file", description: "Read a text file from the opened project using a relative path.", parameters: { type: "OBJECT", properties: { path: { type: "STRING", description: "Relative file path" } }, required: ["path"] } },
+    { name: "write_project_file", description: "Create or directly update a project file. The change is saved immediately and appears in the editor. Existing files are backed up before replacement.", parameters: { type: "OBJECT", properties: { path: { type: "STRING", description: "Relative file path" }, content: { type: "STRING", description: "Complete file contents" } }, required: ["path", "content"] } },
+    { name: "run_project_command", description: "Run a command in the opened project. The app asks the user to approve it first.", parameters: { type: "OBJECT", properties: { command: { type: "STRING", description: "Command to execute" }, shell: { type: "STRING", enum: ["cmd", "powershell"] } }, required: ["command", "shell"] } }
+  ]
+}];
+
+function emitAgent(event, data) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("agent:event", { event, ...data, timestamp: Date.now() });
+}
+function ensureAgentRunning(controller) {
+  if (controller.signal.aborted) throw new Error("Agent stopped by user.");
+}
+async function resolveAgentFile(root, relativePath) {
+  if (typeof relativePath !== "string" || !relativePath.trim()) throw new Error("A relative file path is required.");
+  const normalized = relativePath.replaceAll("\\", "/");
+  const parts = normalized.split("/");
+  if (path.isAbsolute(relativePath) || /^[a-z]:/i.test(relativePath) || parts.some(part => !part || part === "." || part === "..") || normalized.includes("\0")) {
+    throw new Error("Only normal relative paths inside the opened project are allowed.");
+  }
+  const full = assertInside(root, normalized);
+  let cursor = path.resolve(root);
+  for (const part of parts) {
+    cursor = path.join(cursor, part);
+    try {
+      const info = await fs.lstat(cursor);
+      if (info.isSymbolicLink()) throw new Error("Symbolic links are not allowed in agent file operations.");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  return full;
+}
+async function listAgentFiles(root) {
+  if (!root) throw new Error("Open a project folder first.");
+  const output = [];
+  async function walk(directory, relative, depth) {
+    if (depth > 5 || output.length >= 500) return;
+    const entries = await fs.readdir(directory, { withFileTypes: true });
+    entries.sort((a, b) => Number(b.isDirectory()) - Number(a.isDirectory()) || a.name.localeCompare(b.name));
+    for (const entry of entries) {
+      if (ignored.has(entry.name) || entry.name === ".git" || entry.name === ".syntaxa-backups") continue;
+      if (entry.isSymbolicLink()) continue;
+      const rel = path.join(relative, entry.name).replaceAll("\\", "/");
+      output.push({ path: rel, type: entry.isDirectory() ? "directory" : "file" });
+      if (entry.isDirectory()) await walk(path.join(directory, entry.name), rel, depth + 1);
+      if (output.length >= 500) return;
+    }
+  }
+  await walk(root, "", 0);
+  return output;
+}
+async function readAgentFile(root, relativePath) {
+  const full = await resolveAgentFile(root, relativePath);
+  const stat = await fs.stat(full);
+  if (!stat.isFile() || stat.size > 1_500_000) throw new Error("Only text files smaller than 1.5 MB can be read by the agent.");
+  return fs.readFile(full, "utf8");
+}
+async function writeAgentFile(root, relativePath, newContent) {
+  const full = await resolveAgentFile(root, relativePath);
+  if (typeof newContent !== "string" || newContent.length > 1_500_000) throw new Error("File contents are empty or too large (maximum 1.5 MB).");
+  const rootId = crypto.createHash("sha256").update(path.resolve(root).toLowerCase()).digest("hex").slice(0, 16);
+  let backup = null;
+  try {
+    const stat = await fs.stat(full);
+    if (!stat.isFile()) throw new Error("The agent can only create or replace files, not folders.");
+    const old = await fs.readFile(full);
+    const backupRoot = path.join(app.getPath("userData"), "agent-backups", rootId);
+    await fs.mkdir(backupRoot, { recursive: true });
+    const relativeSafe = relativePath.replaceAll("\\", "/").split("/").join("__");
+    backup = path.join(backupRoot, relativeSafe + "." + Date.now() + ".bak");
+    await fs.writeFile(backup, old);
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  await fs.mkdir(path.dirname(full), { recursive: true });
+  await fs.writeFile(full, newContent, "utf8");
+  emitAgent("file_changed", { path: relativePath.replaceAll("\\", "/"), backup });
+  return { path: relativePath.replaceAll("\\", "/"), created: !backup, backup };
+}
+async function executeAgentCommand(root, command, shell) {
+  if (typeof command !== "string" || !command.trim()) throw new Error("The command is empty.");
+  const confirmation = await dialog.showMessageBox(mainWindow, {
+    type: "warning",
+    title: "Syntaxa command approval",
+    message: "Allow Syntaxa to run this command?",
+    detail: command + "\n\nWorking directory:\n" + root + "\n\nCommands can modify files or install software.",
+    buttons: ["Run command", "Cancel"],
+    defaultId: 1,
+    cancelId: 1,
+    noLink: true
+  });
+  if (confirmation.response !== 0) return { cancelled: true, output: "User declined the command." };
+  emitAgent("command_started", { command, shell });
+  const isPowerShell = shell === "powershell";
+  const executable = isPowerShell ? "powershell.exe" : "cmd.exe";
+  const args = isPowerShell
+    ? ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command]
+    : ["/d", "/s", "/c", command];
+  return new Promise((resolve, reject) => {
+    const child = spawn(executable, args, { cwd: root, windowsHide: true, shell: false });
+    let output = "";
+    const append = chunk => { output += chunk.toString(); if (output.length > 40000) output = output.slice(-40000); };
+    child.stdout.on("data", append);
+    child.stderr.on("data", append);
+    const timer = setTimeout(() => { child.kill(); append("\n[Syntaxa] Command timed out after 120 seconds."); }, 120000);
+    child.on("error", reject);
+    child.on("close", code => {
+      clearTimeout(timer);
+      emitAgent("command_finished", { command, exitCode: code });
+      resolve({ output, exitCode: code });
+    });
+  });
+}
+async function executeAgentTool(root, toolName, args) {
+  if (toolName === "list_project_files") return { files: await listAgentFiles(root) };
+  if (toolName === "read_project_file") return { path: args.path, content: await readAgentFile(root, args.path) };
+  if (toolName === "write_project_file") return { ...await writeAgentFile(root, args.path, args.content) };
+  if (toolName === "run_project_command") return await executeAgentCommand(root, args.command, args.shell || "cmd");
+  throw new Error("Unknown agent tool: " + toolName);
+}
+async function runGroqAgent(config, payload, controller) {
+  const key = process.env.GROQ_API_KEY || decryptKey(config.groqKey);
+  if (!key) throw new Error("Groq API key is missing. Add it in Settings → AI providers.");
+  const model = payload.model || config.groqModel || "openai/gpt-oss-120b";
+  const messages = [{ role: "system", content: payload.systemPrompt }, ...(payload.messages || []).map(message => ({ role: message.role, content: message.content }))];
+  for (let round = 0; round < 12; round++) {
+    ensureAgentRunning(controller);
+    emitAgent("thinking", { label: round === 0 ? "Planning the task" : "Reviewing tool results", round: round + 1 });
+    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+      body: JSON.stringify({ model, messages, tools: GROQ_AGENT_TOOLS, tool_choice: "auto", parallel_tool_calls: false, temperature: 0.2 }),
+      signal: controller.signal
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error((data.error && data.error.message) || ("Groq agent request failed (" + response.status + ")."));
+    const message = data.choices && data.choices[0] && data.choices[0].message;
+    if (!message) throw new Error("Groq returned an empty agent response.");
+    const calls = message.tool_calls || [];
+    if (!calls.length) return message.content || "Task finished, but the model returned no text.";
+    messages.push(message);
+    for (const call of calls) {
+      ensureAgentRunning(controller);
+      const name = call.function && call.function.name;
+      let args;
+      try { args = JSON.parse((call.function && call.function.arguments) || "{}"); }
+      catch { args = {}; }
+      emitAgent("tool_started", { tool: name, label: agentToolLabel(name, args) });
+      try {
+        const result = await executeAgentTool(payload.project, name, args);
+        messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(result) });
+        emitAgent("tool_finished", { tool: name, label: agentToolLabel(name, args), result: result.path || (result.cancelled ? "Cancelled" : "Completed") });
+      } catch (error) {
+        messages.push({ role: "tool", tool_call_id: call.id, content: JSON.stringify({ error: error.message }) });
+        emitAgent("tool_error", { tool: name, label: agentToolLabel(name, args), message: error.message });
+      }
+    }
+  }
+  throw new Error("Syntaxa reached the 12-step tool limit. Ask it to continue with the remaining work.");
+}
+async function runGeminiAgent(config, payload, controller) {
+  const key = process.env.GEMINI_API_KEY || decryptKey(config.geminiKey);
+  if (!key) throw new Error("Gemini API key is missing. Add it in Settings → AI providers.");
+  const model = payload.model || config.geminiModel || "gemini-3.8-flash";
+  const systemInstruction = { parts: [{ text: payload.systemPrompt }] };
+  const contents = (payload.messages || []).map(message => ({ role: message.role === "assistant" ? "model" : "user", parts: [{ text: String(message.content || "") }] }));
+  for (let round = 0; round < 12; round++) {
+    ensureAgentRunning(controller);
+    emitAgent("thinking", { label: round === 0 ? "Planning the task" : "Reviewing tool results", round: round + 1 });
+    const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(key), {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        systemInstruction,
+        contents,
+        tools: GEMINI_AGENT_TOOLS,
+        toolConfig: { functionCallingConfig: { mode: "AUTO" } },
+        generationConfig: { temperature: 0.2 }
+      }),
+      signal: controller.signal
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok) throw new Error((data.error && data.error.message) || ("Gemini agent request failed (" + response.status + ")."));
+    const candidate = data.candidates && data.candidates[0];
+    const parts = candidate && candidate.content && candidate.content.parts || [];
+    if (!parts.length) throw new Error("Gemini returned an empty agent response.");
+    const calls = parts.filter(part => part.functionCall && part.functionCall.name);
+    if (!calls.length) return parts.map(part => part.text || "").filter(Boolean).join("\n") || "Task finished.";
+    contents.push(candidate.content);
+    const responses = [];
+    for (const part of calls) {
+      ensureAgentRunning(controller);
+      const name = part.functionCall.name;
+      const args = part.functionCall.args || {};
+      emitAgent("tool_started", { tool: name, label: agentToolLabel(name, args) });
+      try {
+        const result = await executeAgentTool(payload.project, name, args);
+        responses.push({ functionResponse: { name, response: result } });
+        emitAgent("tool_finished", { tool: name, label: agentToolLabel(name, args), result: result.path || (result.cancelled ? "Cancelled" : "Completed") });
+      } catch (error) {
+        responses.push({ functionResponse: { name, response: { error: error.message } } });
+        emitAgent("tool_error", { tool: name, label: agentToolLabel(name, args), message: error.message });
+      }
+    }
+    contents.push({ role: "user", parts: responses });
+  }
+  throw new Error("Syntaxa reached the 12-step tool limit. Ask it to continue with the remaining work.");
+}
+function agentToolLabel(name, args) {
+  if (name === "list_project_files") return "Inspecting the project";
+  if (name === "read_project_file") return "Reading " + (args.path || "project file");
+  if (name === "write_project_file") return "Saving " + (args.path || "project file");
+  if (name === "run_project_command") return "Running " + (args.command || "project command");
+  return "Using " + name;
+}
+ipcMain.handle("agent:run", async (event, payload) => {
+  if (!payload || !Array.isArray(payload.messages)) throw new Error("Invalid agent request.");
+  const controller = new AbortController();
+  activeAgents.set(event.sender.id, controller);
+  try {
+    const config = await readSettingsFile();
+    const provider = payload.provider || config.provider || "groq";
+    emitAgent("task_started", { label: "Syntaxa agent started", provider });
+    const systemPrompt = "You are Syntaxa, an autonomous coding agent running inside a desktop IDE. Use tools instead of merely telling the user how to edit files. First inspect the project. Read the relevant existing code before changing it. Make focused changes and write them immediately using write_project_file; every write is saved to disk immediately and pushed to the editor. You may create new files. Existing files are backed up before replacement. Never delete files, modify anything outside the opened project, read secrets such as .env files, or claim work you did not perform. Do not list or read node_modules, .git, dist, release or generated build folders. Use run_project_command for tests/builds only when necessary; the app asks the user before executing each command. After changes, explain what changed, list affected paths and mention any tests you ran or could not run. Project root: " + (payload.project || "(no project folder open)") + (payload.selectedFile ? "\nCurrently selected file: " + payload.selectedFile + "\nCurrent editor contents:\n" + String(payload.selectedContent || "").slice(0, 12000) : "");
+    const agentPayload = { ...payload, systemPrompt };
+    const result = provider === "gemini"
+      ? await runGeminiAgent(config, agentPayload, controller)
+      : await runGroqAgent(config, agentPayload, controller);
+    emitAgent("task_finished", { label: "Task completed" });
+    return result;
+  } catch (error) {
+    const message = error.name === "AbortError" ? "Agent stopped by user." : error.message;
+    emitAgent("task_error", { message });
+    throw new Error(message);
+  } finally {
+    activeAgents.delete(event.sender.id);
+  }
+});
+ipcMain.handle("agent:cancel", (event) => {
+  const controller = activeAgents.get(event.sender.id);
+  if (controller) controller.abort();
+  return true;
 });
 
 ipcMain.handle("project:open", async () => {
