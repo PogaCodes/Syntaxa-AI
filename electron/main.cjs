@@ -11,7 +11,7 @@ function settingsPath() { return path.join(app.getPath("userData"), "settings.js
 async function readSettingsFile() {
   try { return JSON.parse(await fs.readFile(settingsPath(), "utf8")); }
   catch {
-    return { provider: "groq", groqModel: "llama-3.3-70b-versatile", geminiModel: "gemini-2.5-flash", theme: "dark", animations: true, fontSize: 14 };
+    return { provider: "groq", groqModel: "openai/gpt-oss-120b", geminiModel: "gemini-3.8-flash", theme: "dark", animations: true, fontSize: 14 };
   }
 }
 async function writeSettingsFile(value) {
@@ -58,8 +58,8 @@ ipcMain.handle("settings:get", async () => {
   const value = await readSettingsFile();
   return {
     provider: value.provider || "groq",
-    groqModel: value.groqModel || "llama-3.3-70b-versatile",
-    geminiModel: value.geminiModel || "gemini-2.5-flash",
+    groqModel: value.groqModel || "openai/gpt-oss-120b",
+    geminiModel: value.geminiModel || "gemini-3.8-flash",
     theme: value.theme || "dark",
     animations: value.animations !== false,
     fontSize: value.fontSize || 14,
@@ -91,7 +91,7 @@ async function requestGroq(config, payload) {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
     body: JSON.stringify({
-      model: payload.model || config.groqModel || "llama-3.3-70b-versatile",
+      model: payload.model || config.groqModel || "openai/gpt-oss-120b",
       messages: payload.messages,
       temperature: 0.3
     })
@@ -112,7 +112,7 @@ async function requestGemini(config, payload) {
   if (system) last.parts.unshift({ text: "System instructions:\n" + system.content + "\n\n" });
   if (payload.imageBase64) last.parts.push({ inlineData: { mimeType: "image/png", data: payload.imageBase64 } });
   messages.push(last);
-  const model = payload.model || config.geminiModel || "gemini-2.5-flash";
+  const model = payload.model || config.geminiModel || "gemini-3.8-flash";
   const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(key), {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ contents: messages, generationConfig: { temperature: 0.3 } })
