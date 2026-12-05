@@ -1,6 +1,6 @@
 {
   "name": "syntaxa-ai",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "description": "Syntaxa AI desktop coding assistant",
   "main": "electron/main.cjs",
@@ -47,5 +47,6 @@
       "createStartMenuShortcut": true,
       "shortcutName": "Syntaxa AI"
     }
-  }
+  },
+  "author": "PogaCodes"
 }
