@@ -5,6 +5,13 @@ contextBridge.exposeInMainWorld("syntaxa", {
   saveSettings: (value) => ipcRenderer.invoke("settings:save", value),
   saveApiKey: (provider, key) => ipcRenderer.invoke("settings:key", provider, key),
   chat: (payload) => ipcRenderer.invoke("ai:chat", payload),
+  runAgent: (payload) => ipcRenderer.invoke("agent:run", payload),
+  cancelAgent: () => ipcRenderer.invoke("agent:cancel"),
+  onAgentEvent: (callback) => {
+    const listener = (_event, payload) => callback(payload);
+    ipcRenderer.on("agent:event", listener);
+    return () => ipcRenderer.removeListener("agent:event", listener);
+  },
   captureScreen: () => ipcRenderer.invoke("screen:capture"),
   openProject: () => ipcRenderer.invoke("project:open"),
   listFiles: (root) => ipcRenderer.invoke("project:list", root),
