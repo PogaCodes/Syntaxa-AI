@@ -21,7 +21,7 @@ function parseAgent(text) {
 
 export default function App() {
   const [page,setPage]=useState("home");
-  const [settings,setSettings]=useState({provider:"groq",groqModel:"llama-3.3-70b-versatile",geminiModel:"gemini-2.5-flash",theme:"dark",animations:true,fontSize:14,groqConfigured:false,geminiConfigured:false});
+  const [settings,setSettings]=useState({provider:"groq",groqModel:"openai/gpt-oss-120b",geminiModel:"gemini-3.8-flash",theme:"dark",animations:true,fontSize:14,groqConfigured:false,geminiConfigured:false});
   const [keys,setKeys]=useState({groq:"",gemini:""});
   const [project,setProject]=useState(localValue("syntaxa.project",""));
   const [files,setFiles]=useState([]);
