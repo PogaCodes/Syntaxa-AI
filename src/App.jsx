@@ -479,23 +479,115 @@ export default function App() {
 
   /* ----------------------------- actions ---------------------------- */
 
+  const activateProject = useCallback(async (root) => {
+    if (!root) return false;
+    if (projectRef.current && projectRef.current !== root && savedContentRef.current !== contentRef.current && selectedFileRef.current) {
+      const proceed = window.confirm("Your editor has unsaved changes. Switch projects anyway?");
+      if (!proceed) return false;
+    }
+    projectRef.current = root;
+    setProject(root);
+    setFiles([]);
+    setSelectedFile("");
+    selectedFileRef.current = "";
+    setContent("");
+    setSavedContent("");
+    contentRef.current = "";
+    savedContentRef.current = "";
+    await refresh(root);
+    setPage("projects");
+    setError("");
+    return true;
+  }, [refresh]);
+
   const chooseProject = useCallback(async () => {
     if (!window.syntaxa) { setError("Launch Syntaxa as a desktop app to open a project folder."); return; }
     try {
       const root = await window.syntaxa.openProject();
-      if (!root) return;
-      setProject(root);
-      setFiles([]);
-      setSelectedFile("");
-      setContent("");
-      setSavedContent("");
-      await refresh(root);
-      setPage("projects");
+      if (root) await activateProject(root);
+    } catch (e) {
+      setError(e.message);
+    }
+  }, [activateProject]);
+
+  const createProject = useCallback(async () => {
+    const name = window.prompt("Name your new project folder:");
+    if (!name || !name.trim()) return;
+    try {
+      const root = await window.syntaxa.createProject(name);
+      if (root) await activateProject(root);
+    } catch (e) {
+      setError(e.message);
+    }
+  }, [activateProject]);
+
+  const renameProject = useCallback(async (root) => {
+    const currentName = fileName(root);
+    const name = window.prompt("Rename project folder:", currentName);
+    if (!name || !name.trim() || name.trim() === currentName) return;
+    if (root === project && dirty && !window.confirm("The editor has unsaved changes. Rename the project folder and keep those changes in the editor?")) return;
+    try {
+      const renamed = await window.syntaxa.renameProject(root, name);
+      setRecentProjects((previous) => [{
+        path: renamed, name: fileName(renamed), lastOpened: Date.now(),
+      }, ...previous.filter((item) => item.path !== root && item.path !== renamed)].slice(0, 20));
+      if (root === project) {
+        projectRef.current = renamed;
+        setProject(renamed);
+        await refresh(renamed);
+      }
       setError("");
     } catch (e) {
       setError(e.message);
     }
-  }, [refresh]);
+  }, [project, dirty, refresh]);
+
+  const deleteProject = useCallback(async (root) => {
+    const currentName = fileName(root);
+    const active = root === project;
+    const warning = active && dirty
+      ? "This project has unsaved editor changes. Move " + currentName + " to the Windows Recycle Bin anyway?"
+      : "Move the entire project folder " + currentName + " to the Windows Recycle Bin?";
+    if (!window.confirm(warning)) return;
+    try {
+      await window.syntaxa.trashProject(root);
+      setRecentProjects((previous) => previous.filter((item) => item.path !== root));
+      if (active) {
+        projectRef.current = "";
+        setProject("");
+        setFiles([]);
+        setSelectedFile("");
+        selectedFileRef.current = "";
+        setContent("");
+        setSavedContent("");
+        contentRef.current = "";
+        savedContentRef.current = "";
+      }
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    }
+  }, [project, dirty]);
+
+  const removeRecentProject = useCallback((root) => {
+    setRecentProjects((previous) => previous.filter((item) => item.path !== root));
+  }, []);
+
+  const attachFiles = useCallback(async () => {
+    try {
+      const selected = await window.syntaxa.attachFiles();
+      if (!selected.length) return;
+      if (pendingAttachments.length + selected.length > 5) {
+        setError("A chat can contain up to five attached files.");
+        setPendingAttachments((previous) => [...previous, ...selected].slice(0, 5));
+        return;
+      }
+      setPendingAttachments((previous) => [...previous, ...selected]);
+      setError("");
+    } catch (e) {
+      setError(e.message);
+    }
+  }, [pendingAttachments.length]);
 
   const openFile = useCallback(async (file) => {
     try {
@@ -523,25 +615,31 @@ export default function App() {
 
   const send = useCallback(async (text, options = {}) => {
     const prompt = (text ?? "").trim();
-    if (!prompt || busy) return;
+    const attachments = Array.isArray(options.attachments) ? options.attachments : pendingAttachments;
+    if ((!prompt && !attachments.length) || busy) return;
     if (!window.syntaxa) { setError("Launch Syntaxa as a desktop app to use local tools."); return; }
 
-    const codingAction = CODING_ACTION_RE.test(prompt);
-    const projectTarget = PROJECT_TARGET_RE.test(prompt);
+    const userPrompt = prompt || "Please review the attached file(s).";
+    const codingAction = CODING_ACTION_RE.test(userPrompt);
+    const projectTarget = PROJECT_TARGET_RE.test(userPrompt);
     const agent = Boolean(options.agent) || (codingAction && projectTarget);
     if (agent && page !== "agent") setPage("agent");
 
-    const next = messages.concat([{ role: "user", content: prompt, time: Date.now() }]);
+    const attachmentMetadata = attachments.map(({ name, mimeType, size, kind }) => ({ name, mimeType, size, kind }));
+    const next = messages.concat([{
+      role: "user", content: userPrompt, time: Date.now(), attachments: attachmentMetadata
+    }]);
     messagesRef.current = next;
     setMessages(next);
     setInput("");
+    setPendingAttachments([]);
     setBusy(true);
     setError("");
 
     const provider = options.provider || settings.provider;
     const model = provider === "gemini" ? settings.geminiModel : settings.groqModel;
 
-    async function runRequest(next) {
+    async function runRequest(conversation) {
       try {
         if (agent) {
           if (!projectRef.current) {
@@ -552,10 +650,20 @@ export default function App() {
             }]));
             return;
           }
+          if (attachments.some((item) => item.kind !== "text")) {
+            throw new Error("The Code Agent can use text and code attachments. For image or PDF analysis, switch to Chat mode with Gemini.");
+          }
           if (savedContentRef.current !== contentRef.current && selectedFileRef.current) {
             const shouldSave = window.confirm("The selected editor file has unsaved changes. Save them before the agent starts?");
             if (!shouldSave) throw new Error("Agent task cancelled so your unsaved editor changes are not overwritten.");
             await saveFile();
+          }
+          const agentMessages = conversation.slice(-24).map((m) => ({ role: m.role, content: m.content }));
+          const lastUser = [...agentMessages].reverse().find((m) => m.role === "user");
+          if (lastUser && attachments.length) {
+            lastUser.content += "\n\nAttached file contents:\n" + attachments.map((item) =>
+              "--- " + item.name + " ---\n" + String(item.text || "")
+            ).join("\n\n");
           }
           setAgentEvents([]);
           setLiveFile("");
@@ -565,7 +673,7 @@ export default function App() {
             provider, model, project: projectRef.current,
             selectedFile: selectedFileRef.current || "",
             selectedContent: selectedFileRef.current ? contentRef.current : "",
-            messages: next.slice(-24).map((m) => ({ role: m.role, content: m.content })),
+            messages: agentMessages,
           });
           setMessages((old) => old.concat([{ role: "assistant", content: answer, time: Date.now() }]));
           await refresh(projectRef.current);
@@ -578,8 +686,12 @@ export default function App() {
                 : "")
             : "";
           const history = [{ role: "system", content: NORMAL_SYSTEM_PROMPT + context }]
-            .concat(next.slice(-24).map((m) => ({ role: m.role, content: m.content })));
-          const answer = await window.syntaxa.chat({ provider, model, messages: history, imageBase64: options.imageBase64 });
+            .concat(conversation.slice(-24).map((m) => ({ role: m.role, content: m.content })));
+          const answer = await window.syntaxa.chat({
+            provider, model, messages: history,
+            imageBase64: options.imageBase64,
+            attachments: attachments.map(({ name, mimeType, kind, text, base64 }) => ({ name, mimeType, kind, text, base64 })),
+          });
           setMessages((old) => old.concat([{ role: "assistant", content: answer, time: Date.now() }]));
         }
       } catch (e) {
@@ -591,7 +703,7 @@ export default function App() {
       }
     }
     void runRequest(next);
-  }, [busy, page, settings.provider, settings.geminiModel, settings.groqModel, files, saveFile, refresh, messages]);
+  }, [busy, page, settings.provider, settings.geminiModel, settings.groqModel, files, saveFile, refresh, messages, pendingAttachments]);
 
   const vision = useCallback(async () => {
     if (!window.syntaxa) { setError("Launch Syntaxa as a desktop app to capture the screen."); return; }
@@ -639,7 +751,7 @@ export default function App() {
       const id = activeConversationId || ("conversation-" + Date.now());
       const record = {
         id,
-        title: conversationTitle(current),
+        title: activeTitle || conversationTitle(current),
         updatedAt: current[current.length - 1]?.time || Date.now(),
         messages: current,
       };
@@ -648,9 +760,11 @@ export default function App() {
     messagesRef.current = [];
     setMessages([]);
     setActiveConversationId("session-" + Date.now());
+    setActiveTitle("");
+    setPendingAttachments([]);
     setPage("chat");
     setError("");
-  }, [activeConversationId]);
+  }, [activeConversationId, activeTitle]);
 
   const restoreConversation = useCallback((conversation) => {
     const current = messagesRef.current;
@@ -658,7 +772,7 @@ export default function App() {
       const id = activeConversationId || ("conversation-" + Date.now());
       const record = {
         id,
-        title: conversationTitle(current),
+        title: activeTitle || conversationTitle(current),
         updatedAt: current[current.length - 1]?.time || Date.now(),
         messages: current,
       };
@@ -668,17 +782,45 @@ export default function App() {
     messagesRef.current = restored;
     setMessages(restored);
     setActiveConversationId(conversation.id);
+    setActiveTitle(conversation.title || "");
+    setPendingAttachments([]);
     setPage("chat");
     setError("");
-  }, [activeConversationId]);
+  }, [activeConversationId, activeTitle]);
 
   const clearHistory = useCallback(() => {
     messagesRef.current = [];
     setMessages([]);
     setConversations([]);
     setActiveConversationId("session-" + Date.now());
+    setActiveTitle("");
+    setPendingAttachments([]);
     setError("");
   }, []);
+
+  const renameConversation = useCallback((conversation) => {
+    const nextTitle = window.prompt("Rename this conversation:", conversation.title || "New chat");
+    if (!nextTitle || !nextTitle.trim()) return;
+    const title = nextTitle.trim().slice(0, 76);
+    if (conversation.id === activeConversationId) setActiveTitle(title);
+    setConversations((previous) => previous.map((item) =>
+      item.id === conversation.id ? { ...item, title } : item
+    ));
+  }, [activeConversationId]);
+
+  const deleteConversation = useCallback((conversation) => {
+    if (!window.confirm("Delete the conversation: " + (conversation.title || "New chat") + "?")) return;
+    if (conversation.id === activeConversationId) {
+      messagesRef.current = [];
+      setMessages([]);
+      setConversations((previous) => previous.filter((item) => item.id !== conversation.id));
+      setActiveConversationId("session-" + Date.now());
+      setActiveTitle("");
+      setPendingAttachments([]);
+    } else {
+      setConversations((previous) => previous.filter((item) => item.id !== conversation.id));
+    }
+  }, [activeConversationId]);
 
   const checkForUpdates = useCallback(() => {
     window.syntaxa?.checkForUpdates?.().catch((e) => setError(e.message));
@@ -740,6 +882,35 @@ export default function App() {
               />
             ))}
           </nav>
+
+          {!collapsed && (
+            <section className="sidebar-chats" aria-label="Recent conversations">
+              <div className="sidebar-section-heading">
+                <span>Recent chats</span>
+                <button type="button" onClick={newChat} title="New chat" aria-label="New chat"><Plus size={14} /></button>
+              </div>
+              <div className="sidebar-chat-list">
+                {sidebarConversations.slice(0, 9).map((conversation) => (
+                  <div className={"sidebar-chat-row " + (conversation.id === activeConversationId ? "active" : "")} key={conversation.id}>
+                    <button
+                      type="button"
+                      className="sidebar-chat-open"
+                      onClick={() => conversation.id === activeConversationId ? setPage("chat") : restoreConversation(conversation)}
+                      title={conversation.title}
+                    >
+                      <MessageSquare size={14} aria-hidden="true" />
+                      <span>{conversation.title || "New chat"}</span>
+                    </button>
+                    <div className="sidebar-chat-actions">
+                      <button type="button" title="Rename chat" aria-label="Rename chat" onClick={() => renameConversation(conversation)}><Pencil size={12} /></button>
+                      <button type="button" title="Delete chat" aria-label="Delete chat" onClick={() => deleteConversation(conversation)}><Trash2 size={12} /></button>
+                    </div>
+                  </div>
+                ))}
+                {sidebarConversations.length === 0 && <div className="sidebar-chat-empty">Your chats will appear here.</div>}
+              </div>
+            </section>
+          )}
 
           <div className="sidebar-bottom">
             <NavItem icon={Settings} label="Settings" active={page === "settings"} collapsed={collapsed} onClick={() => setPage("settings")} />
@@ -837,7 +1008,11 @@ export default function App() {
                   setInput={setInput}
                   send={send}
                   newChat={newChat}
+                  setPage={setPage}
                   rootName={rootName}
+                  pendingAttachments={pendingAttachments}
+                  attachFiles={attachFiles}
+                  removeAttachment={(index) => setPendingAttachments((previous) => previous.filter((_, i) => i !== index))}
                   agentRunning={agentRunning}
                   agentEvents={agentEvents}
                   liveFile={liveFile}
@@ -863,6 +1038,12 @@ export default function App() {
                   setContent={setContent}
                   refresh={refresh}
                   rootName={rootName}
+                  recentProjects={recentProjects}
+                  createProject={createProject}
+                  activateProject={activateProject}
+                  renameProject={renameProject}
+                  deleteProject={deleteProject}
+                  removeRecentProject={removeRecentProject}
                 />
               )}
 
@@ -906,6 +1087,8 @@ export default function App() {
                   newChat={newChat}
                   restoreConversation={restoreConversation}
                   clearHistory={clearHistory}
+                  renameConversation={renameConversation}
+                  deleteConversation={deleteConversation}
                 />
               )}
             </AnimatePresence>
@@ -1052,8 +1235,9 @@ function HomePage({ settings, profile, project, rootName, files, agentEvents, se
 }
 
 function ChatPage({
-  page, settings, setSettings, messages, busy, profile, input, setInput, send, newChat,
-  rootName, agentRunning, agentEvents, liveFile, liveContent, copiedIndex, copyMessage,
+  page, settings, setSettings, messages, busy, profile, input, setInput, send, newChat, setPage,
+  rootName, pendingAttachments, attachFiles, removeAttachment,
+  agentRunning, agentEvents, liveFile, liveContent, copiedIndex, copyMessage,
 }) {
   const isAgent = page === "agent";
   const textareaRef = useRef(null);
@@ -1084,6 +1268,10 @@ function ChatPage({
           <p>{isAgent ? "Syntaxa can inspect, edit and save your project as it works." : "Ask a question, explore an idea or solve a coding problem."}</p>
         </div>
         <div className="chat-controls">
+          <div className="mode-toggle" role="group" aria-label="Assistant mode">
+            <button type="button" className={!isAgent ? "active" : ""} onClick={() => setPage("chat")}>Chat</button>
+            <button type="button" className={isAgent ? "active" : ""} onClick={() => setPage("agent")}>Code agent</button>
+          </div>
           <label className="sr-only" htmlFor="provider-select">AI provider</label>
           <select id="provider-select" value={settings.provider} onChange={(e) => setSettings((s) => ({ ...s, provider: e.target.value }))}>
             <option value="groq">Groq</option>
@@ -1110,6 +1298,17 @@ function ChatPage({
                 <span>{formatTime(m.time)}</span>
               </div>
               <RichMessage content={m.content} />
+              {Array.isArray(m.attachments) && m.attachments.length > 0 && (
+                <div className="message-attachments">
+                  {m.attachments.map((file, index) => (
+                    <div className="message-attachment" key={file.name + index}>
+                      {file.kind === "image" ? <ImageIcon size={14} /> : <FileText size={14} />}
+                      <span>{file.name}</span>
+                      <small>{formatBytes(file.size)}</small>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
             <button type="button" className="copy-btn" onClick={() => copyMessage(m.content, i)} aria-label="Copy message">
               {copiedIndex === i ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
@@ -1187,6 +1386,17 @@ function ChatPage({
       )}
 
       <div className="composer-wrap">
+        {pendingAttachments.length > 0 && (
+          <div className="pending-attachments" aria-label="Files ready to send">
+            {pendingAttachments.map((file, index) => (
+              <div className="pending-attachment" key={file.name + index}>
+                {file.kind === "image" ? <ImageIcon size={15} /> : <FileText size={15} />}
+                <span>{file.name}<small>{formatBytes(file.size)}</small></span>
+                <button type="button" onClick={() => removeAttachment(index)} aria-label={"Remove " + file.name}><X size={13} /></button>
+              </div>
+            ))}
+          </div>
+        )}
         <div className="composer">
           <label className="sr-only" htmlFor="composer-input">Message Syntaxa</label>
           <textarea
@@ -1195,44 +1405,87 @@ function ChatPage({
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
-            placeholder={isAgent ? "Describe what you want built or changed in your open project..." : "Message Syntaxa..."}
+            placeholder={isAgent ? "Ask Syntaxa to inspect, edit or build something in your project..." : "Message Syntaxa..."}
             rows={2}
           />
           <div className="composer-bottom">
-            <div className="composer-hints">
-              <span><kbd>Enter</kbd> to send</span>
-              <span><kbd>Shift + Enter</kbd> for new line</span>
-              {rootName && <span className="context-label"><Folder size={12} aria-hidden="true" />{rootName}</span>}
+            <div className="composer-tools">
+              <button type="button" className="attach-btn" onClick={attachFiles}><Paperclip size={15} aria-hidden="true" /> Add files</button>
+              <div className="composer-hints">
+                <span><kbd>Enter</kbd> to send</span>
+                <span><kbd>Shift + Enter</kbd> for new line</span>
+                {rootName && <span className="context-label"><Folder size={12} aria-hidden="true" />{rootName}</span>}
+              </div>
             </div>
-            <button type="button" className="send-btn" disabled={busy || !input.trim()} onClick={() => send(input, { agent: isAgent })} aria-label="Send message">
+            <button type="button" className="send-btn" disabled={busy || (!input.trim() && pendingAttachments.length === 0)} onClick={() => send(input, { agent: isAgent })} aria-label="Send message">
               {busy ? <Loader2 className="spin" size={17} aria-hidden="true" /> : <Send size={17} aria-hidden="true" />}
             </button>
           </div>
         </div>
-        <div className="disclaimer">AI can make mistakes. Review generated code before using it.</div>
+        <div className="disclaimer">Text and code files work with either provider. Images and PDFs require Gemini. Attach up to five files per message.</div>
       </div>
     </motion.div>
   );
 }
 
-function ProjectsPage({ page, project, files, selectedFile, content, dirty, settings, chooseProject, openFile, saveFile, setContent, refresh, rootName }) {
+function ProjectsPage({
+  page, project, files, selectedFile, content, dirty, settings, chooseProject, openFile, saveFile,
+  setContent, refresh, rootName, recentProjects, createProject, activateProject, renameProject,
+  deleteProject, removeRecentProject,
+}) {
   return (
     <motion.div className="page project-page" {...pageMotion}>
       <div className="page-title-row">
         <div>
           <div className="eyebrow">Local development</div>
-          <h1>{page === "editor" ? "Code editor" : "Your projects"}</h1>
-          <p>{project || "Open a folder on your computer to get started."}</p>
+          <h1>{page === "editor" ? "Code editor" : "Projects"}</h1>
+          <p>{project || "Create a workspace or open a folder from your computer."}</p>
         </div>
-        <button type="button" className="primary-btn" onClick={chooseProject}><FolderOpen size={15} aria-hidden="true" />{project ? "Change folder" : "Open folder"}</button>
+        <div className="project-page-actions">
+          <button type="button" className="secondary-btn" onClick={chooseProject}><FolderOpen size={15} aria-hidden="true" /> Open folder</button>
+          <button type="button" className="primary-btn" onClick={createProject}><FolderPlus size={15} aria-hidden="true" /> New project</button>
+        </div>
       </div>
+
+      <section className="project-manager" aria-label="Project manager">
+        <div className="project-manager-heading">
+          <div><b>Recent workspaces</b><span>Switch between folders, rename them or remove them from this list.</span></div>
+          <small>{recentProjects.length} saved</small>
+        </div>
+        {recentProjects.length > 0 ? (
+          <div className="project-card-grid">
+            {recentProjects.map((item) => (
+              <article className={"project-card " + (item.path === project ? "current" : "")} key={item.path}>
+                <button type="button" className="project-card-open" onClick={() => activateProject(item.path)} title={item.path}>
+                  <span className="project-card-icon"><FolderOpen size={18} /></span>
+                  <span className="project-card-copy"><b>{item.name || fileName(item.path)}</b><small>{item.path}</small></span>
+                  {item.path === project && <span className="project-current-tag">Open</span>}
+                </button>
+                <div className="project-card-actions">
+                  <button type="button" onClick={() => renameProject(item.path)}><Pencil size={13} /> Rename</button>
+                  <button type="button" onClick={() => removeRecentProject(item.path)}><X size={13} /> Remove</button>
+                  <button type="button" className="danger-action" onClick={() => deleteProject(item.path)}><Trash2 size={13} /> Recycle Bin</button>
+                </div>
+              </article>
+            ))}
+          </div>
+        ) : (
+          <div className="project-manager-empty">
+            <FolderPlus size={22} />
+            <span>Your recent projects will appear here.</span>
+          </div>
+        )}
+      </section>
 
       {!project ? (
         <div className="empty-state">
           <FolderOpen size={32} aria-hidden="true" />
           <h3>No project opened</h3>
-          <p>Open a local folder to browse and edit its files.</p>
-          <button type="button" className="secondary-btn" onClick={chooseProject}>Choose project folder</button>
+          <p>Open an existing folder or create a new project to browse and edit its files.</p>
+          <div className="empty-state-actions">
+            <button type="button" className="secondary-btn" onClick={chooseProject}>Open folder</button>
+            <button type="button" className="primary-btn" onClick={createProject}>New project</button>
+          </div>
         </div>
       ) : (
         <div className="workspace">
@@ -1257,6 +1510,7 @@ function ProjectsPage({ page, project, files, selectedFile, content, dirty, sett
                   <span>{fileName(f.path)}</span>
                 </button>
               ))}
+              {files.length === 0 && <div className="file-list-empty">This folder is empty, or there are no supported files to show yet.</div>}
             </div>
           </div>
           <div className="editor-panel">
@@ -1288,7 +1542,6 @@ function ProjectsPage({ page, project, files, selectedFile, content, dirty, sett
     </motion.div>
   );
 }
-
 function TerminalPage({ project, shell, setShell, terminalText, setTerminalText, command, setCommand, runCommand }) {
   return (
     <motion.div className="page terminal-page" {...pageMotion}>
@@ -1454,7 +1707,7 @@ function ModelsPage({ settings, setSettings, setPage }) {
   );
 }
 
-function HistoryPage({ conversations, newChat, restoreConversation, clearHistory }) {
+function HistoryPage({ conversations, newChat, restoreConversation, clearHistory, renameConversation, deleteConversation }) {
   return (
     <motion.div className="page settings-page" {...pageMotion}>
       <div className="page-title-row">
@@ -1476,19 +1729,20 @@ function HistoryPage({ conversations, newChat, restoreConversation, clearHistory
       </div>
       <div className="history-list">
         {conversations.map((conversation) => (
-          <button
-            type="button"
-            className="history-item"
-            key={conversation.id}
-            onClick={() => restoreConversation(conversation)}
-          >
-            <MessageSquare size={17} aria-hidden="true" />
-            <span className="history-item-copy">
-              <b>{conversation.title || "Untitled conversation"}</b>
-              <small>{(conversation.messages || []).length} messages · {new Date(conversation.updatedAt || Date.now()).toLocaleString()}</small>
-            </span>
-            <ChevronRight size={16} aria-hidden="true" />
-          </button>
+          <div className="history-item" key={conversation.id}>
+            <button type="button" className="history-item-open" onClick={() => restoreConversation(conversation)}>
+              <MessageSquare size={17} aria-hidden="true" />
+              <span className="history-item-copy">
+                <b>{conversation.title || "Untitled conversation"}</b>
+                <small>{(conversation.messages || []).length} messages · {new Date(conversation.updatedAt || Date.now()).toLocaleString()}</small>
+              </span>
+              <ChevronRight size={16} aria-hidden="true" />
+            </button>
+            <div className="history-row-actions">
+              <button type="button" onClick={() => renameConversation(conversation)} aria-label="Rename conversation" title="Rename"><Pencil size={14} /></button>
+              <button type="button" onClick={() => deleteConversation(conversation)} aria-label="Delete conversation" title="Delete"><Trash2 size={14} /></button>
+            </div>
+          </div>
         ))}
         {conversations.length === 0 && (
           <div className="empty-state">

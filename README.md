@@ -6,7 +6,8 @@ Syntaxa is a Windows desktop coding assistant powered by your own Groq and Googl
 - AI chat with Groq and Gemini provider selection
 - Readable Markdown responses with formatted headings, lists, links and copyable code blocks
 - Local conversation archive with restore and clear-history controls
-- Project folder picker and local project file explorer
+- Project manager with recent workspaces, create, switch, rename, remove-from-list and Recycle Bin actions
+- Chat attachments for code/text files, images and PDFs (Gemini supports images and PDFs; Groq supports text/code files)
 - Monaco code editor with save-to-disk support and live agent updates
 - Project-aware agent mode for reading and updating files in the active workspace
 - CMD and PowerShell command runner with a confirmation before every command
@@ -41,7 +42,7 @@ The installed Windows app checks GitHub Releases on startup and every six hours.
 To publish a new app version:
 1. Increase the `version` in `package.json`.
 2. Commit and push the changes to `main`.
-3. Create and push a matching version tag, such as `v0.3.2` for package version `0.3.2`.
+3. Create and push a matching version tag, such as `v0.4.1` for package version `0.4.1`.
 
 The **Release Windows installer** workflow builds the NSIS installer and publishes the installer plus `latest.yml` to a public GitHub Release. You can either push a matching `vX.Y.Z` tag or open [Actions → Release Windows installer](https://github.com/PogaCodes/Syntaxa-AI/actions/workflows/release-windows.yml) and choose **Run workflow** on `main` to publish the current package version.
 

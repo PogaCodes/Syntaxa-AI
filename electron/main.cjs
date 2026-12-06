@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, desktopCapturer, safeStorage } = require("electron");
+const { app, BrowserWindow, ipcMain, dialog, desktopCapturer, safeStorage, shell } = require("electron");
 const path = require("node:path");
 const fs = require("node:fs/promises");
 const { spawn } = require("node:child_process");
@@ -221,12 +221,24 @@ async function requestGroq(config, payload) {
   // GitHub Actions secrets are not automatically available to installed desktop apps.
   const key = process.env.GROQ_API_KEY || decryptKey(config.groqKey);
   if (!key) throw new Error("Groq API key is missing. Add it in Settings → AI providers.");
+  const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
+  if (attachments.some((item) => item.kind !== "text")) {
+    throw new Error("Image and PDF attachments need the Gemini provider. Switch to Gemini or remove those files.");
+  }
+  const messages = (payload.messages || []).map((message) => ({ ...message }));
+  const fileContext = attachments.map((item) =>
+    "\n\n--- Attached file: " + item.name + " ---\n" + String(item.text || "")
+  ).join("");
+  if (fileContext) {
+    const lastUser = [...messages].reverse().find((message) => message.role === "user");
+    if (lastUser) lastUser.content = String(lastUser.content || "") + "\n\nRead these attached files as additional context:" + fileContext;
+  }
   const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
     method: "POST",
     headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
     body: JSON.stringify({
       model: payload.model || config.groqModel || "openai/gpt-oss-120b",
-      messages: payload.messages,
+      messages,
       temperature: 0.3
     })
   });
@@ -246,6 +258,19 @@ async function requestGemini(config, payload) {
   const last = messages.length ? messages.pop() : { role: "user", parts: [{ text: "" }] };
   if (system) last.parts.unshift({ text: "System instructions:\n" + system.content + "\n\n" });
   if (payload.imageBase64) last.parts.push({ inlineData: { mimeType: "image/png", data: payload.imageBase64 } });
+  for (const attachment of (Array.isArray(payload.attachments) ? payload.attachments : [])) {
+    if (attachment.kind === "text") {
+      last.parts.push({ text: "\n\n--- Attached file: " + attachment.name + " ---\n" + String(attachment.text || "") });
+    } else if (attachment.base64) {
+      last.parts.push({
+        inlineData: {
+          mimeType: attachment.mimeType || "application/octet-stream",
+          data: attachment.base64
+        }
+      });
+      last.parts.push({ text: "The previous attachment is " + attachment.name + "." });
+    }
+  }
   messages.push(last);
   const model = payload.model || config.geminiModel || "gemini-3.8-flash";
   const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(key), {
@@ -256,6 +281,58 @@ async function requestGemini(config, payload) {
   if (!response.ok) throw new Error((data.error && data.error.message) || ("Gemini request failed (" + response.status + ")."));
   return (data.candidates && data.candidates[0] && data.candidates[0].content && data.candidates[0].content.parts || []).map(part => part.text || "").join("") || "The model returned an empty response.";
 }
+const CHAT_TEXT_TYPES = {
+  txt: "text/plain", md: "text/markdown", markdown: "text/markdown", csv: "text/csv",
+  json: "application/json", yaml: "text/yaml", yml: "text/yaml", xml: "application/xml",
+  html: "text/html", htm: "text/html", css: "text/css", js: "text/javascript",
+  jsx: "text/javascript", ts: "text/typescript", tsx: "text/typescript", mjs: "text/javascript",
+  cjs: "text/javascript", py: "text/x-python", java: "text/x-java-source", cs: "text/plain",
+  cpp: "text/plain", c: "text/plain", h: "text/plain", hpp: "text/plain", go: "text/plain",
+  rs: "text/plain", sh: "text/plain", ps1: "text/plain", sql: "text/plain", log: "text/plain",
+  ini: "text/plain", toml: "text/plain", vue: "text/plain", svelte: "text/plain"
+};
+const CHAT_BINARY_TYPES = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp",
+  gif: "image/gif", pdf: "application/pdf"
+};
+ipcMain.handle("chat:attach", async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Attach files to your chat",
+    properties: ["openFile", "multiSelections"],
+    filters: [{
+      name: "Supported files",
+      extensions: [...Object.keys(CHAT_TEXT_TYPES), ...Object.keys(CHAT_BINARY_TYPES)]
+    }]
+  });
+  if (result.canceled) return [];
+  if (result.filePaths.length > 5) throw new Error("Attach up to five files at a time.");
+  const output = [];
+  let totalBytes = 0;
+  for (const filePath of result.filePaths) {
+    const name = path.basename(filePath);
+    const extension = path.extname(name).slice(1).toLowerCase();
+    const mimeType = CHAT_TEXT_TYPES[extension] || CHAT_BINARY_TYPES[extension];
+    if (!mimeType) throw new Error("Unsupported attachment type: " + name);
+    const info = await fs.stat(filePath);
+    if (!info.isFile() || info.size === 0) throw new Error(name + " is empty or is not a file.");
+    if (info.size > 6 * 1024 * 1024) throw new Error(name + " is larger than the 6 MB per-file limit.");
+    totalBytes += info.size;
+    if (totalBytes > 12 * 1024 * 1024) throw new Error("The selected files exceed the 12 MB total limit.");
+    if (CHAT_TEXT_TYPES[extension]) {
+      if (info.size > 1_500_000) throw new Error(name + " is larger than the 1.5 MB text-file limit.");
+      const text = await fs.readFile(filePath, "utf8");
+      if (text.includes("\0")) throw new Error(name + " does not look like a text file.");
+      output.push({ name, mimeType, size: info.size, kind: "text", text });
+    } else {
+      output.push({
+        name, mimeType, size: info.size,
+        kind: extension === "pdf" ? "document" : "image",
+        base64: (await fs.readFile(filePath)).toString("base64")
+      });
+    }
+  }
+  return output;
+});
 ipcMain.handle("ai:chat", async (_event, payload) => {
   if (!payload || !Array.isArray(payload.messages)) throw new Error("Invalid chat request.");
   const config = await readSettingsFile();
@@ -529,9 +606,83 @@ ipcMain.handle("agent:cancel", (event) => {
   return true;
 });
 
+function assertProjectFolderManageable(current) {
+  const relativeInside = (base) => {
+    const relative = path.relative(path.resolve(base), current);
+    return relative === "" || (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative));
+  };
+  const protectedTrees = [
+    path.parse(current).root,
+    app.getPath("appData"),
+    app.getPath("userData"),
+    process.env.WINDIR,
+    process.env.ProgramFiles,
+    process.env["ProgramFiles(x86)"],
+    process.env.ProgramData
+  ].filter(Boolean);
+  if (current.toLowerCase() === app.getPath("home").toLowerCase() ||
+      protectedTrees.some(relativeInside)) {
+    throw new Error("Syntaxa will not rename or move a Windows system, application or home folder.");
+  }
+}
+function normalizeProjectName(value) {
+  const name = String(value || "").trim();
+  if (!name || name.length > 64 || /[<>:"|?*]/.test(name) || name.includes("/") || name.includes("\\") ||
+      /[\x00-\x1F]/.test(name) || /[. ]$/.test(name) ||
+      /^(con|prn|aux|nul|com[1-9]|lpt[1-9])$/i.test(name)) {
+    throw new Error("Choose a valid Windows folder name (1–64 characters).");
+  }
+  return name;
+}
 ipcMain.handle("project:open", async () => {
   const result = await dialog.showOpenDialog(mainWindow, { properties: ["openDirectory"] });
   return result.canceled ? null : result.filePaths[0];
+});
+ipcMain.handle("project:create", async (_event, requestedName) => {
+  const name = normalizeProjectName(requestedName);
+  const result = await dialog.showOpenDialog(mainWindow, {
+    title: "Choose where to create your new project",
+    properties: ["openDirectory", "createDirectory"]
+  });
+  if (result.canceled || !result.filePaths[0]) return null;
+  const parent = await fs.realpath(result.filePaths[0]);
+  const info = await fs.stat(parent);
+  if (!info.isDirectory()) throw new Error("Choose a folder to contain the new project.");
+  const target = path.join(parent, name);
+  try {
+    await fs.mkdir(target);
+  } catch (error) {
+    if (error.code === "EEXIST") throw new Error("A folder with that name already exists here.");
+    throw error;
+  }
+  return target;
+});
+ipcMain.handle("project:rename", async (_event, root, requestedName) => {
+  if (typeof root !== "string" || !root.trim()) throw new Error("Open a project first.");
+  const name = normalizeProjectName(requestedName);
+  const current = await fs.realpath(root);
+  const info = await fs.stat(current);
+  if (!info.isDirectory()) throw new Error("That folder cannot be renamed as a project.");
+  assertProjectFolderManageable(current);
+  const destination = path.join(path.dirname(current), name);
+  if (destination.toLowerCase() === current.toLowerCase()) return current;
+  try {
+    await fs.access(destination);
+    throw new Error("A folder with that name already exists.");
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
+  await fs.rename(current, destination);
+  return destination;
+});
+ipcMain.handle("project:trash", async (_event, root) => {
+  if (typeof root !== "string" || !root.trim()) throw new Error("Choose a project folder first.");
+  const current = await fs.realpath(root);
+  const info = await fs.stat(current);
+  if (!info.isDirectory()) throw new Error("That folder is not a project directory.");
+  assertProjectFolderManageable(current);
+  await shell.trashItem(current);
+  return true;
 });
 ipcMain.handle("project:list", async (_event, root) => {
   if (!root) return [];
