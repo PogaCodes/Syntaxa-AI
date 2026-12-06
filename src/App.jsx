@@ -204,7 +204,7 @@ export default function App() {
     let updates;
     if(model.providerId==="openrouter")updates={provider:"openrouter",openrouterModel:model.id};
     else if(model.providerId==="groq")updates={provider:"groq",groqModel:model.id};
-    else if(model.providerId==="gemini")updates={provider:"gemini",geminiModel:model.id.replace(/^models\\//,"")};
+    else if(model.providerId==="gemini")updates={provider:"gemini",geminiModel:model.id.replace(/^models\//,"")};
     else {setError("This provider is currently catalog-only in Syntaxa. Select its model through OpenRouter when available.");return;}
     setSettings(current=>({...current,...updates}));
     try{await window.syntaxa.saveSettings(updates);setPage("chat");setError("");}
