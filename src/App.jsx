@@ -86,7 +86,7 @@ function formatTime(ts) {
 /* Error boundary — keeps one bad render from blanking the whole app   */
 /* ------------------------------------------------------------------ */
 
-class ErrorBoundary extends React.Component {
+export class ErrorBoundary extends React.Component {
   constructor(props) {
     super(props);
     this.state = { error: null };
