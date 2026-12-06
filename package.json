@@ -1,6 +1,6 @@
 {
   "name": "syntaxa-ai",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "private": true,
   "description": "Syntaxa AI desktop coding assistant",
   "main": "electron/main.cjs",
