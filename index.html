@@ -1,3 +1,56 @@
 <!doctype html>
-<html lang="en"><head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width, initial-scale=1.0"/><meta name="theme-color" content="#09090b"/><title>Syntaxa AI</title></head>
-<body><div id="root"></div><script type="module" src="/src/main.jsx"></script></body></html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#F7F4EE" />
+  <title>Syntaxa AI</title>
+  <style>
+    html, body { margin: 0; min-width: 1000px; min-height: 100vh; background: #F7F4EE; color: #2B2824; font-family: "Segoe UI", Arial, sans-serif; }
+    #root { min-height: 100vh; }
+    .boot-status { min-height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; gap: 12px; padding: 28px; box-sizing: border-box; text-align: center; }
+    .boot-status h1 { margin: 0; font-size: 24px; }
+    .boot-status p { max-width: 760px; margin: 0; color: #6B6356; line-height: 1.5; }
+    .boot-error { max-width: 900px; width: 100%; margin-top: 12px; padding: 14px; box-sizing: border-box; border: 1px solid #DCA99A; border-radius: 12px; background: #FFF4F0; color: #702E1D; text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 Consolas, monospace; }
+  </style>
+  <script>
+    (function () {
+      function showBootError(title, detail) {
+        var root = document.getElementById("root");
+        if (!root) return;
+        root.replaceChildren();
+        var panel = document.createElement("main");
+        panel.className = "boot-status";
+        var heading = document.createElement("h1");
+        heading.textContent = title;
+        var note = document.createElement("p");
+        note.textContent = "Syntaxa could not finish loading. Copy or screenshot the error below and send it to the developer.";
+        var error = document.createElement("pre");
+        error.className = "boot-error";
+        error.textContent = detail || "No additional error details were provided.";
+        panel.append(heading, note, error);
+        root.append(panel);
+      }
+      window.addEventListener("error", function (event) {
+        var detail = event.message || (event.target && (event.target.src || event.target.href)) || "A script or resource failed to load.";
+        if (event.filename) detail += "\\n" + event.filename + ":" + event.lineno + ":" + event.colno;
+        if (event.error && event.error.stack) detail += "\\n" + event.error.stack;
+        showBootError("Syntaxa startup error", detail);
+      }, true);
+      window.addEventListener("unhandledrejection", function (event) {
+        var reason = event.reason;
+        showBootError("Syntaxa startup error", reason && (reason.stack || reason.message) || String(reason || "Unhandled promise rejection"));
+      });
+    })();
+  </script>
+</head>
+<body>
+  <div id="root">
+    <main class="boot-status">
+      <h1>Starting Syntaxa…</h1>
+      <p>Loading the desktop workspace.</p>
+    </main>
+  </div>
+  <script type="module" src="./src/main.jsx"></script>
+</body>
+</html>
