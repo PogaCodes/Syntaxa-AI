@@ -3,8 +3,8 @@ import Editor from "@monaco-editor/react";
 import { AnimatePresence, motion } from "framer-motion";
 import {
   Activity, ArrowUp, Bot, Check, ChevronRight, CircleHelp, Code2, Copy, Cpu,
-  FileCode2, Folder, FolderOpen, History, LayoutDashboard, Loader2,
-  MessageSquare, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Save, ScanEye,
+  FileCode2, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon, LayoutDashboard, Loader2,
+  MessageSquare, Monitor, Paperclip, PanelLeftClose, PanelLeftOpen, Pencil, Plus, Save, ScanEye,
   Send, Settings, Shield, Sparkles, Terminal, Trash2, Wrench, X, Zap, Download, RefreshCw,
 } from "lucide-react";
 
