@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import Editor from "@monaco-editor/react";
 import { AnimatePresence, motion } from "framer-motion";
-import { Activity, ArrowUp, Bot, Check, ChevronRight, CircleHelp, Code2, Copy, Cpu, FileCode2, Folder, FolderOpen, History, LayoutDashboard, Loader2, MessageSquare, Monitor, PanelLeftClose, Plus, RefreshCw, Save, ScanEye, Search, Send, Settings, Shield, Sparkles, Terminal, Trash2, Wrench, X, Zap } from "lucide-react";
+import { Activity, ArrowUp, Bot, Check, ChevronRight, CircleHelp, Clock3, Code2, Copy, Cpu, FileCode2, Folder, FolderOpen, History, LayoutDashboard, Loader2, MessageSquare, Monitor, PanelLeftClose, Plus, RefreshCw, Save, ScanEye, Search, Send, Settings, Shield, Sparkles, Terminal, Trash2, Wrench, X, Zap } from "lucide-react";
 
 const nav = [["home","Home",LayoutDashboard],["chat","AI Chat",MessageSquare],["projects","Projects",FolderOpen],["agent","Agent",Bot],["editor","Code Editor",Code2],["terminal","Terminal",Terminal],["history","History",History],["models","Models",Cpu],["updates","AI Updates",Activity]];
 const normalSystem = "You are Syntaxa, a helpful senior software engineering assistant. Give accurate, actionable answers and complete code when requested. Be honest about limitations. Never claim to have edited local files unless the app actually applied the edits.";
