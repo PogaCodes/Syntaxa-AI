@@ -611,8 +611,8 @@ function assertProjectFolderManageable(current) {
     const relative = path.relative(path.resolve(base), current);
     return relative === "" || (relative !== ".." && !relative.startsWith(".." + path.sep) && !path.isAbsolute(relative));
   };
+  const volumeRoot = path.parse(current).root;
   const protectedTrees = [
-    path.parse(current).root,
     app.getPath("appData"),
     app.getPath("userData"),
     process.env.WINDIR,
@@ -620,7 +620,8 @@ function assertProjectFolderManageable(current) {
     process.env["ProgramFiles(x86)"],
     process.env.ProgramData
   ].filter(Boolean);
-  if (current.toLowerCase() === app.getPath("home").toLowerCase() ||
+  if (current.toLowerCase() === volumeRoot.toLowerCase() ||
+      current.toLowerCase() === app.getPath("home").toLowerCase() ||
       protectedTrees.some(relativeInside)) {
     throw new Error("Syntaxa will not rename or move a Windows system, application or home folder.");
   }
