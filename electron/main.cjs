@@ -172,6 +172,7 @@ async function syncModelCatalog() {
     };
     await fs.mkdir(app.getPath("userData"), { recursive: true });
     await fs.writeFile(modelCatalogPath(), JSON.stringify(store, null, 2), "utf8");
+    if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send("models:updated", store);
     return store;
   })();
   try {
