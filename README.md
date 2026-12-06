@@ -43,7 +43,7 @@ To publish a new app version:
 2. Commit and push the changes to `main`.
 3. Create and push a matching version tag, such as `v0.3.2` for package version `0.3.2`.
 
-The **Release Windows installer** workflow builds the NSIS installer and publishes the installer plus `latest.yml` to a public GitHub Release. The release tag must match the package version with the `v` prefix.
+The **Release Windows installer** workflow builds the NSIS installer and publishes the installer plus `latest.yml` to a public GitHub Release. You can either push a matching `vX.Y.Z` tag or open [Actions → Release Windows installer](https://github.com/PogaCodes/Syntaxa-AI/actions/workflows/release-windows.yml) and choose **Run workflow** on `main` to publish the current package version.
 
 **One-time migration:** builds older than 0.3.1 do not contain the updater. Install the first updater-enabled 0.3.1 installer manually once; later tagged releases can arrive through the in-app updater.
 
