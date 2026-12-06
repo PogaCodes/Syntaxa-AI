@@ -117,7 +117,7 @@ export default function App() {
     const next=messages.concat([{role:"user",content:prompt,time:Date.now()}]);
     setMessages(next);setInput("");setBusy(true);setError("");setPrepared(null);
     const provider=options.provider||settings.provider;
-    const model=provider==="gemini"?settings.geminiModel:settings.groqModel;
+    const model=provider==="gemini"?settings.geminiModel:provider==="openrouter"?settings.openrouterModel:settings.groqModel;
     try{
       if(agent){
         if(!project){
@@ -200,12 +200,15 @@ export default function App() {
       if(enabled)await checkModelUpdates();
     }catch(e){setError(e.message);}
   }
-  function useCatalogModel(model){
-    if(model.providerId==="openrouter")setSettings(current=>({...current,provider:"openrouter",openrouterModel:model.id}));
-    else if(model.providerId==="groq")setSettings(current=>({...current,provider:"groq",groqModel:model.id}));
-    else if(model.providerId==="gemini")setSettings(current=>({...current,provider:"gemini",geminiModel:model.id.replace(/^models\\//,"")}));
+  async function useCatalogModel(model){
+    let updates;
+    if(model.providerId==="openrouter")updates={provider:"openrouter",openrouterModel:model.id};
+    else if(model.providerId==="groq")updates={provider:"groq",groqModel:model.id};
+    else if(model.providerId==="gemini")updates={provider:"gemini",geminiModel:model.id.replace(/^models\\//,"")};
     else {setError("This provider is currently catalog-only in Syntaxa. Select its model through OpenRouter when available.");return;}
-    setPage("chat");
+    setSettings(current=>({...current,...updates}));
+    try{await window.syntaxa.saveSettings(updates);setPage("chat");setError("");}
+    catch(e){setError(e.message);}
   }
   function newChat(){setMessages([]);setPrepared(null);setPage("chat");setError("");}
   const dirty=content!==savedContent;
@@ -343,7 +346,7 @@ export default function App() {
 
           {page==="models"&&<motion.div key="models" className="page settings-page" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-5}}>
             <div className="page-title-row"><div><div className="eyebrow">MODEL ROUTING</div><h1>AI models</h1><p>Choose which provider powers your conversations.</p></div><button className="primary-btn" onClick={()=>setPage("settings")}><Settings size={15}/> Configure providers</button></div>
-            <div className="model-grid">{[{id:"groq",name:"Groq",description:"Fast inference for coding and chat.",model:settings.groqModel,ready:settings.groqConfigured},{id:"gemini",name:"Google Gemini",description:"Vision analysis and general reasoning.",model:settings.geminiModel,ready:settings.geminiConfigured}].map(m=><div className={"model-card "+(settings.provider===m.id?"chosen":"")} key={m.id}><div className="model-logo">{m.id==="groq"?<Zap size={21}/>:<Sparkles size={21}/>}</div><div className="model-name">{m.name}</div><p>{m.description}</p><code>{m.model}</code><span className={"model-status "+(m.ready?"ok":"")}>{m.ready?"API key configured":"API key needed"}</span><button className="secondary-btn" onClick={()=>setSettings(s=>({...s,provider:m.id}))}>{settings.provider===m.id?"Selected":"Use provider"}</button></div>)}</div>
+            <div className="model-grid">{[{id:"groq",name:"Groq",description:"Fast inference for coding and chat.",model:settings.groqModel,ready:settings.groqConfigured},{id:"gemini",name:"Google Gemini",description:"Vision analysis and general reasoning.",model:settings.geminiModel,ready:settings.geminiConfigured},{id:"openrouter",name:"OpenRouter",description:"Use models from its aggregated catalog. Model IDs can be selected in AI Updates.",model:settings.openrouterModel||"Choose a model in AI Updates",ready:settings.openrouterConfigured}].map(m=><div className={"model-card "+(settings.provider===m.id?"chosen":"")} key={m.id}><div className="model-logo">{m.id==="groq"?<Zap size={21}/>:m.id==="gemini"?<Sparkles size={21}/>:<Cpu size={21}/>}</div><div className="model-name">{m.name}</div><p>{m.description}</p><code>{m.model}</code><span className={"model-status "+(m.ready?"ok":"")}>{m.ready?"API key configured":"API key needed"}</span><button className="secondary-btn" onClick={()=>{setSettings(current=>({...current,provider:m.id}));window.syntaxa.saveSettings({provider:m.id}).catch(e=>setError(e.message));}}>{settings.provider===m.id?"Selected":"Use provider"}</button></div>)}</div>
           </motion.div>}
 
           {page==="updates"&&<motion.div key="updates" className="page settings-page updates-page" initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-5}}>
