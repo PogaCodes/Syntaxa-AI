@@ -3,11 +3,97 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
+const { autoUpdater } = require("electron-updater");
 const activeAgents = new Map();
 
 const isDev = !app.isPackaged;
 let mainWindow;
+let updateStatus = { status: "idle", version: "", percent: 0, message: "" };
 const ignored = new Set(["node_modules", ".git", "dist", "release", ".next", ".cache"]);
+
+autoUpdater.autoDownload = false;
+autoUpdater.autoInstallOnAppQuit = true;
+autoUpdater.allowPrerelease = false;
+autoUpdater.logger = console;
+
+function emitUpdateStatus(status, details = {}) {
+  updateStatus = { ...updateStatus, ...details, status, checkedAt: Date.now() };
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("updater:status", updateStatus);
+  }
+  return updateStatus;
+}
+
+async function checkForUpdates() {
+  if (!app.isPackaged) {
+    return emitUpdateStatus("development", { message: "Updates are checked in installed builds." });
+  }
+  if (updateStatus.status === "downloading" || updateStatus.status === "downloaded") {
+    return updateStatus;
+  }
+  emitUpdateStatus("checking", { message: "Checking for updates…" });
+  try {
+    await autoUpdater.checkForUpdates();
+    return updateStatus;
+  } catch (error) {
+    emitUpdateStatus("error", { message: error.message || "Could not check for updates." });
+    throw error;
+  }
+}
+
+function configureAutoUpdater() {
+  autoUpdater.on("checking-for-update", () => {
+    emitUpdateStatus("checking", { message: "Checking for updates…" });
+  });
+  autoUpdater.on("update-available", (info) => {
+    emitUpdateStatus("available", {
+      version: info.version,
+      releaseDate: info.releaseDate || null,
+      message: "Version " + info.version + " is ready to download."
+    });
+  });
+  autoUpdater.on("update-not-available", (info) => {
+    emitUpdateStatus("up-to-date", {
+      version: info.version || app.getVersion(),
+      percent: 0,
+      message: "Syntaxa is up to date."
+    });
+  });
+  autoUpdater.on("download-progress", (progress) => {
+    emitUpdateStatus("downloading", {
+      version: updateStatus.version,
+      percent: Math.max(0, Math.min(100, Math.round(progress.percent || 0))),
+      bytesPerSecond: progress.bytesPerSecond || 0,
+      message: "Downloading update…"
+    });
+  });
+  autoUpdater.on("update-downloaded", (info) => {
+    emitUpdateStatus("downloaded", {
+      version: info.version,
+      percent: 100,
+      message: "Update downloaded. Restart Syntaxa to install it."
+    });
+  });
+  autoUpdater.on("error", (error) => {
+    emitUpdateStatus("error", {
+      message: error.message || "The update process failed."
+    });
+  });
+
+  // Give the app window time to load before its first background check.
+  const startupCheck = setTimeout(() => {
+    checkForUpdates().catch(() => {});
+  }, 4500);
+  startupCheck.unref?.();
+
+  // Check again periodically while the app remains open.
+  const periodicCheck = setInterval(() => {
+    if (updateStatus.status !== "downloading" && updateStatus.status !== "downloaded") {
+      checkForUpdates().catch(() => {});
+    }
+  }, 6 * 60 * 60 * 1000);
+  periodicCheck.unref?.();
+}
 
 function settingsPath() { return path.join(app.getPath("userData"), "settings.json"); }
 async function readSettingsFile() {
@@ -77,11 +163,25 @@ function createWindow() {
 }
 app.whenReady().then(() => {
   createWindow();
+  configureAutoUpdater();
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
 
 ipcMain.handle("app:version", () => app.getVersion());
+ipcMain.handle("updater:status", () => updateStatus);
+ipcMain.handle("updater:check", () => checkForUpdates());
+ipcMain.handle("updater:download", async () => {
+  if (!app.isPackaged) throw new Error("Updates are available in installed builds only.");
+  if (updateStatus.status !== "available") throw new Error("There is no update ready to download.");
+  await autoUpdater.downloadUpdate();
+  return updateStatus;
+});
+ipcMain.handle("updater:install", () => {
+  if (updateStatus.status !== "downloaded") throw new Error("The update has not finished downloading.");
+  autoUpdater.quitAndInstall(false, true);
+  return true;
+});
 ipcMain.handle("settings:get", async () => {
   const value = await readSettingsFile();
   const groqFromEnvironment = Boolean(process.env.GROQ_API_KEY);

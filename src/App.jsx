@@ -5,7 +5,7 @@ import {
   Activity, ArrowUp, Bot, Check, ChevronRight, CircleHelp, Code2, Copy, Cpu,
   FileCode2, Folder, FolderOpen, History, LayoutDashboard, Loader2,
   MessageSquare, Monitor, PanelLeftClose, PanelLeftOpen, Plus, Save, ScanEye,
-  Send, Settings, Shield, Sparkles, Terminal, Trash2, Wrench, X, Zap,
+  Send, Settings, Shield, Sparkles, Terminal, Trash2, Wrench, X, Zap, Download, RefreshCw,
 } from "lucide-react";
 
 /* ------------------------------------------------------------------ */
@@ -388,6 +388,7 @@ export default function App() {
   const [liveFile, setLiveFile] = useState("");
   const [liveContent, setLiveContent] = useState("");
   const [copiedIndex, setCopiedIndex] = useState(-1);
+  const [updateStatus, setUpdateStatus] = useState({ status: "idle", version: "", percent: 0, message: "" });
 
   // Refs so the async send()/agent-event handler always see current values
   // without having to re-subscribe effects or re-create send() every render.
@@ -414,6 +415,22 @@ export default function App() {
       window.syntaxa.getSettings().then(setSettings).catch((e) => setError(e.message));
       window.syntaxa.getVersion().then(setVersion).catch(() => {});
     }
+    if (!window.syntaxa?.getUpdateStatus) return undefined;
+    let active = true;
+    const unsubscribe = window.syntaxa.onUpdateStatus?.((status) => {
+      if (active) setUpdateStatus(status);
+    });
+    window.syntaxa.getUpdateStatus().then((status) => {
+      if (active) setUpdateStatus(status);
+    }).catch(() => {});
+    const timer = window.setTimeout(() => {
+      if (active) window.syntaxa.checkForUpdates?.().catch(() => {});
+    }, 4500);
+    return () => {
+      active = false;
+      window.clearTimeout(timer);
+      unsubscribe?.();
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -667,6 +684,18 @@ export default function App() {
     setError("");
   }, []);
 
+  const checkForUpdates = useCallback(() => {
+    window.syntaxa?.checkForUpdates?.().catch((e) => setError(e.message));
+  }, []);
+
+  const downloadUpdate = useCallback(() => {
+    window.syntaxa?.downloadUpdate?.().catch((e) => setError(e.message));
+  }, []);
+
+  const installUpdate = useCallback(() => {
+    window.syntaxa?.installUpdate?.().catch((e) => setError(e.message));
+  }, []);
+
   const copyMessage = useCallback((text, index) => {
     navigator.clipboard?.writeText(text).catch(() => {});
     setCopiedIndex(index);
@@ -748,6 +777,32 @@ export default function App() {
                 <span className="status-dot" aria-hidden="true" />
                 {settings.provider === "gemini" ? "Gemini" : "Groq"}
               </div>
+              {updateStatus.status === "available" && (
+                <button type="button" className="update-action available" onClick={downloadUpdate}>
+                  <Download size={14} aria-hidden="true" /> Update {updateStatus.version}
+                </button>
+              )}
+              {updateStatus.status === "downloading" && (
+                <button type="button" className="update-action" disabled>
+                  <Loader2 className="spin" size={14} aria-hidden="true" /> Downloading {updateStatus.percent}%
+                </button>
+              )}
+              {updateStatus.status === "downloaded" && (
+                <button type="button" className="update-action ready" onClick={installUpdate}>
+                  <RefreshCw size={14} aria-hidden="true" /> Restart to update
+                </button>
+              )}
+              {updateStatus.status === "checking" && (
+                <span className="update-checking"><Loader2 className="spin" size={13} aria-hidden="true" /> Checking updates</span>
+              )}
+              {updateStatus.status === "error" && (
+                <button type="button" className="update-action" onClick={checkForUpdates} title={updateStatus.message}>
+                  <RefreshCw size={13} aria-hidden="true" /> Retry update check
+                </button>
+              )}
+              {(!["available", "downloading", "downloaded", "checking", "error"].includes(updateStatus.status)) && (
+                <IconButton icon={RefreshCw} label="Check for updates" onClick={checkForUpdates} />
+              )}
               <IconButton icon={ScanEye} label="Analyze screen with Gemini" onClick={vision} />
               <button type="button" className="open-project-btn" onClick={chooseProject}>
                 <FolderOpen size={15} aria-hidden="true" /> Open project

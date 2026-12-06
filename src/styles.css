@@ -535,3 +535,19 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, select:focus-
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .001ms !important; animation-iteration-count: 1 !important; transition-duration: .001ms !important; scroll-behavior: auto !important; }
 }
+
+
+/* Automatic update controls */
+.update-action {
+  min-height: 34px; padding: 0 11px; display: inline-flex; align-items: center; gap: 7px;
+  border: 1px solid var(--line); border-radius: 9px; color: var(--text-dim);
+  background: var(--panel); font-size: 10px; white-space: nowrap;
+}
+.update-action.available, .update-action.ready {
+  color: #FFFFFF; background: #23865C; border-color: #23865C; font-weight: 650;
+}
+.update-action.available:hover, .update-action.ready:hover { background: #1D704D; }
+.update-checking { display: inline-flex; align-items: center; gap: 6px; color: var(--muted); font-size: 10px; white-space: nowrap; }
+@media (max-width: 1180px) {
+  .update-action { padding-left: 8px; padding-right: 8px; }
+}

@@ -34,8 +34,21 @@ npm run dist
 ```
 The installer is written to `release/`.
 
+## Automatic updates
+
+The installed Windows app checks GitHub Releases on startup and every six hours. When a new version is available, choose **Update** in the top bar, wait for the download to finish, then choose **Restart to update**.
+
+To publish a new app version:
+1. Increase the `version` in `package.json`.
+2. Commit and push the changes to `main`.
+3. Create and push a matching version tag, such as `v0.3.2` for package version `0.3.2`.
+
+The **Release Windows installer** workflow builds the NSIS installer and publishes the installer plus `latest.yml` to a public GitHub Release. The release tag must match the package version with the `v` prefix.
+
+**One-time migration:** builds older than 0.3.1 do not contain the updater. Install the first updater-enabled 0.3.1 installer manually once; later tagged releases can arrive through the in-app updater.
+
 ## Download from GitHub Actions
-Every push to `main` runs the **Build Windows installer** workflow. Open the repository's Actions tab, select the latest successful run, and download the `Syntaxa-AI-Windows-Installer` artifact.
+Every push to `main` runs the **Build Windows installer** workflow and creates a test artifact. Open the repository's Actions tab, select the latest successful run, and download the `Syntaxa-AI-Windows-Installer` artifact.
 
 ## Configure AI
 Open Settings → AI providers and paste your own Groq and/or Gemini API keys. Keys are encrypted with Electron secure storage and are not placed in frontend source code.

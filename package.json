@@ -1,6 +1,6 @@
 {
   "name": "syntaxa-ai",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "private": true,
   "description": "Syntaxa AI desktop coding assistant",
   "main": "electron/main.cjs",
@@ -8,7 +8,8 @@
     "dev": "vite --host 127.0.0.1",
     "build": "vite build",
     "start": "electron .",
-    "dist": "npm run build && electron-builder --win nsis --publish never"
+    "dist": "npm run build && electron-builder --win nsis --publish never",
+    "release": "npm run build && electron-builder --win nsis --publish always"
   },
   "dependencies": {
     "@monaco-editor/react": "^4.7.0",
@@ -16,7 +17,8 @@
     "lucide-react": "^0.468.0",
     "monaco-editor": "^0.52.2",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "electron-updater": "^6.8.11"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",
@@ -46,7 +48,15 @@
       "createDesktopShortcut": true,
       "createStartMenuShortcut": true,
       "shortcutName": "Syntaxa AI"
-    }
+    },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "PogaCodes",
+        "repo": "Syntaxa-AI",
+        "releaseType": "release"
+      }
+    ]
   },
   "author": "PogaCodes"
 }
