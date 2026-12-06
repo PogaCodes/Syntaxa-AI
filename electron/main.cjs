@@ -86,7 +86,8 @@ ipcMain.handle("settings:get", async () => {
     openrouterConfigured: Boolean(process.env.OPENROUTER_API_KEY || value.openrouterKey),
     groqKeySource: keySources.groq,
     geminiKeySource: keySources.gemini,
-    openrouterKeySource: keySources.openrouter
+    openrouterKeySource: keySources.openrouter,
+    cloudflareAccountId: value.cloudflareAccountId || ""
   };
 });
 ipcMain.handle("settings:save", async (_event, updates) => {
