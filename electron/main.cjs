@@ -158,8 +158,36 @@ function createWindow() {
       contextIsolation: true, nodeIntegration: false, sandbox: true
     }
   });
-  if (isDev) mainWindow.loadURL("http://127.0.0.1:5173");
-  else mainWindow.loadFile(path.join(__dirname, "..", "dist", "index.html"));
+  const diagnosticPath = path.join(app.getPath("userData"), "renderer-diagnostics.log");
+  const writeDiagnostic = (kind, detail) => {
+    const line = "[" + new Date().toISOString() + "] " + kind + ": " + String(detail || "No details") + "\\n";
+    fs.appendFile(diagnosticPath, line, "utf8").catch(() => {});
+  };
+  mainWindow.webContents.on("console-message", (_event, details, legacyMessage, legacyLine, legacySource) => {
+    const message = details && typeof details === "object"
+      ? (details.message || JSON.stringify(details))
+      : [details, legacyMessage, legacyLine, legacySource].filter((value) => value !== undefined).join(" | ");
+    writeDiagnostic("renderer-console", message);
+  });
+  mainWindow.webContents.on("did-fail-load", (_event, code, description, url, isMainFrame) => {
+    if (isMainFrame && code !== -3) writeDiagnostic("did-fail-load", code + " " + description + " " + url);
+  });
+  mainWindow.webContents.on("preload-error", (_event, preloadPath, error) => {
+    writeDiagnostic("preload-error", preloadPath + " " + (error && (error.stack || error.message) || error));
+  });
+  mainWindow.webContents.on("render-process-gone", (_event, details) => {
+    writeDiagnostic("render-process-gone", JSON.stringify(details));
+    dialog.showErrorBox("Syntaxa renderer stopped", "The app's display process stopped unexpectedly. Diagnostic log:\\n" + diagnosticPath + "\\n\\n" + JSON.stringify(details));
+  });
+  mainWindow.webContents.on("unresponsive", () => writeDiagnostic("unresponsive", "Renderer stopped responding."));
+  mainWindow.webContents.on("did-finish-load", () => writeDiagnostic("did-finish-load", mainWindow.webContents.getURL()));
+  if (process.argv.includes("--debug-ui")) mainWindow.webContents.openDevTools({ mode: "detach" });
+
+  if (isDev) {
+    mainWindow.loadURL("http://127.0.0.1:5173").catch((error) => writeDiagnostic("load-error", error.stack || error.message));
+  } else {
+    mainWindow.loadFile(path.join(__dirname, "..", "dist", "index.html")).catch((error) => writeDiagnostic("load-error", error.stack || error.message));
+  }
 }
 app.whenReady().then(() => {
   createWindow();
