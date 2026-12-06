@@ -4,13 +4,15 @@ Syntaxa is a Windows desktop coding assistant powered by your own Groq and Googl
 
 ## Included features
 - AI chat with Groq and Gemini provider selection
+- Readable Markdown responses with formatted headings, lists, links and copyable code blocks
+- Local conversation archive with restore and clear-history controls
 - Project folder picker and local project file explorer
-- Monaco code editor with save-to-disk support
-- Agent mode that prepares new/replacement files for your review before applying
+- Monaco code editor with save-to-disk support and live agent updates
+- Project-aware agent mode for reading and updating files in the active workspace
 - CMD and PowerShell command runner with a confirmation before every command
 - Permission-confirmed screen capture analysis through Gemini
-- Local profile, local conversation history and preferences
-- API keys encrypted with Electron's OS-backed safeStorage
+- Local profile, preferences and encrypted API keys using Electron's OS-backed safeStorage
+- Workspace file access rejects traversal paths and symbolic links
 
 ## Run from source
 Requirements: Windows and Node.js 22 or newer.

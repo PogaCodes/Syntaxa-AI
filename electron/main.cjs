@@ -37,6 +37,32 @@ function assertInside(root, requested) {
   }
   return resolved;
 }
+async function resolveWorkspaceFile(root, requested) {
+  if (typeof root !== "string" || !root.trim()) throw new Error("Open a project folder first.");
+  if (typeof requested !== "string" || !requested.trim()) throw new Error("A project-relative file path is required.");
+  const normalized = requested.replace(/\\/g, "/");
+  const segments = normalized.split("/");
+  if (path.isAbsolute(requested) || /^[a-z]:/i.test(requested) || normalized.includes("\0") ||
+      segments.some((segment) => !segment || segment === "." || segment === "..")) {
+    throw new Error("Only normal relative paths inside the opened project are allowed.");
+  }
+  const realRoot = await fs.realpath(root);
+  const rootInfo = await fs.stat(realRoot);
+  if (!rootInfo.isDirectory()) throw new Error("The opened project is not a directory.");
+  let cursor = realRoot;
+  for (const segment of segments) {
+    cursor = path.join(cursor, segment);
+    try {
+      const info = await fs.lstat(cursor);
+      if (info.isSymbolicLink()) throw new Error("Symbolic links are not allowed in project file operations.");
+    } catch (error) {
+      if (error.code !== "ENOENT") throw error;
+    }
+  }
+  const full = path.resolve(realRoot, ...segments);
+  if (full !== realRoot && !full.startsWith(realRoot + path.sep)) throw new Error("That path is outside the opened project.");
+  return full;
+}
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440, height: 900, minWidth: 1050, minHeight: 680,
@@ -162,7 +188,7 @@ function ensureAgentRunning(controller) {
   if (controller.signal.aborted) throw new Error("Agent stopped by user.");
 }
 function isSensitiveAgentPath(relativePath) {
-  const normalized=String(relativePath||"").replaceAll("\\\\","/").toLowerCase();
+  const normalized=String(relativePath||"").replace(/\\/g,"/").toLowerCase();
   const segments=normalized.split("/");
   const base=segments[segments.length-1]||"";
   return segments.some(part=>part===".env"||part.startsWith(".env.")||part===".ssh"||part===".aws"||part==="secrets") ||
@@ -427,13 +453,13 @@ ipcMain.handle("project:list", async (_event, root) => {
   return output;
 });
 ipcMain.handle("project:read", async (_event, root, file) => {
-  const full = assertInside(root, file);
+  const full = await resolveWorkspaceFile(root, file);
   const stat = await fs.stat(full);
   if (!stat.isFile() || stat.size > 2000000) throw new Error("Only files smaller than 2 MB can be opened in the editor.");
   return fs.readFile(full, "utf8");
 });
 ipcMain.handle("project:write", async (_event, root, file, content) => {
-  const full = assertInside(root, file);
+  const full = await resolveWorkspaceFile(root, file);
   await fs.mkdir(path.dirname(full), { recursive: true });
   await fs.writeFile(full, String(content), "utf8");
   return true;

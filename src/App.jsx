@@ -207,6 +207,155 @@ function QuickCard({ icon: Icon, title, description, cta, featured, onClick, kic
 }
 
 /* ------------------------------------------------------------------ */
+/* Rich chat rendering                                                 */
+/* ------------------------------------------------------------------ */
+
+
+function InlineMarkdown({ text }) {
+  const source = String(text || "");
+  const tokenPattern = /(\`[^\`]+\`|\*\*.+?\*\*|~~.+?~~|\*[^*]+\*|\[[^\]]+\]\(https?:\/\/[^)\s]+\))/g;
+  const nodes = [];
+  let cursor = 0;
+  let match;
+  let key = 0;
+  while ((match = tokenPattern.exec(source)) !== null) {
+    if (match.index > cursor) nodes.push(source.slice(cursor, match.index));
+    const token = match[0];
+    if (token.startsWith("\`")) {
+      nodes.push(<code className="inline-code" key={key++}>{token.slice(1, -1)}</code>);
+    } else if (token.startsWith("**")) {
+      nodes.push(<strong key={key++}>{token.slice(2, -2)}</strong>);
+    } else if (token.startsWith("~~")) {
+      nodes.push(<del key={key++}>{token.slice(2, -2)}</del>);
+    } else if (token.startsWith("*")) {
+      nodes.push(<em key={key++}>{token.slice(1, -1)}</em>);
+    } else {
+      const link = token.match(/^\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)$/);
+      nodes.push(link
+        ? <a key={key++} href={link[2]} target="_blank" rel="noopener noreferrer">{link[1]}</a>
+        : token);
+    }
+    cursor = tokenPattern.lastIndex;
+  }
+  if (cursor < source.length) nodes.push(source.slice(cursor));
+  return nodes;
+}
+
+function CodeBlock({ language, code }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1400);
+    } catch {
+      setCopied(false);
+    }
+  };
+  return (
+    <div className="rich-code-block">
+      <div className="rich-code-toolbar">
+        <span>{language || "code"}</span>
+        <button type="button" onClick={copy} aria-label="Copy code">
+          {copied ? <Check size={13} /> : <Copy size={13} />}
+          {copied ? "Copied" : "Copy code"}
+        </button>
+      </div>
+      <pre><code>{code}</code></pre>
+    </div>
+  );
+}
+
+function RichMessage({ content }) {
+  const lines = String(content || "").replace(/\r/g, "").split("\n");
+  const blocks = [];
+  let paragraph = [];
+  let listItems = [];
+  let listType = "";
+  let codeLines = [];
+  let codeLanguage = "";
+  let inCode = false;
+  let key = 0;
+
+  const flushParagraph = () => {
+    if (!paragraph.length) return;
+    blocks.push(<p key={key++}><InlineMarkdown text={paragraph.join(" ")} /></p>);
+    paragraph = [];
+  };
+  const flushList = () => {
+    if (!listItems.length) return;
+    const Tag = listType === "ol" ? "ol" : "ul";
+    blocks.push(<Tag key={key++}>{listItems.map((item, index) => <li key={index}><InlineMarkdown text={item} /></li>)}</Tag>);
+    listItems = [];
+    listType = "";
+  };
+  const flushText = () => { flushParagraph(); flushList(); };
+
+  for (const line of lines) {
+    const fence = line.match(/^\s*\`\`\`\s*([\w.+-]*)\s*$/);
+    if (inCode) {
+      if (fence) {
+        blocks.push(<CodeBlock key={key++} language={codeLanguage} code={codeLines.join("\n")} />);
+        codeLines = [];
+        codeLanguage = "";
+        inCode = false;
+      } else {
+        codeLines.push(line);
+      }
+      continue;
+    }
+    if (fence) {
+      flushText();
+      inCode = true;
+      codeLanguage = fence[1] || "text";
+      continue;
+    }
+    if (!line.trim()) {
+      flushText();
+      continue;
+    }
+    const heading = line.match(/^(#{1,3})\s+(.+)$/);
+    if (heading) {
+      flushText();
+      const Tag = heading[1].length === 1 ? "h2" : heading[1].length === 2 ? "h3" : "h4";
+      blocks.push(<Tag key={key++}><InlineMarkdown text={heading[2]} /></Tag>);
+      continue;
+    }
+    if (/^\s*(---+|\*\*\*+)\s*$/.test(line)) {
+      flushText();
+      blocks.push(<hr key={key++} />);
+      continue;
+    }
+    const quote = line.match(/^\s*>\s?(.*)$/);
+    if (quote) {
+      flushText();
+      blocks.push(<blockquote key={key++}><InlineMarkdown text={quote[1]} /></blockquote>);
+      continue;
+    }
+    const bullet = line.match(/^\s*[-*+]\s+(.+)$/);
+    const numbered = line.match(/^\s*\d+[.)]\s+(.+)$/);
+    if (bullet || numbered) {
+      flushParagraph();
+      const nextType = numbered ? "ol" : "ul";
+      if (listType && listType !== nextType) flushList();
+      listType = nextType;
+      listItems.push((bullet || numbered)[1]);
+      continue;
+    }
+    flushList();
+    paragraph.push(line.trim());
+  }
+  flushText();
+  if (inCode) blocks.push(<CodeBlock key={key++} language={codeLanguage} code={codeLines.join("\n")} />);
+  return <div className="rich-message">{blocks}</div>;
+}
+
+function conversationTitle(messages) {
+  const first = (messages || []).find((message) => message.role === "user");
+  return String(first?.content || "Untitled conversation").replace(/\s+/g, " ").trim().slice(0, 76);
+}
+
+/* ------------------------------------------------------------------ */
 /* Main component                                                      */
 /* ------------------------------------------------------------------ */
 
@@ -214,7 +363,7 @@ export default function App() {
   const [page, setPage] = useState("home");
   const [settings, setSettings] = useState({
     provider: "groq", groqModel: "openai/gpt-oss-120b", geminiModel: "gemini-3.8-flash",
-    theme: "light", animations: true, fontSize: 14, groqConfigured: false, geminiConfigured: false,
+    theme: "dark", animations: true, fontSize: 14, groqConfigured: false, geminiConfigured: false,
   });
   const [keys, setKeys] = useState({ groq: "", gemini: "" });
   const [project, setProject] = useState(() => localValue("syntaxa.project", ""));
@@ -223,6 +372,8 @@ export default function App() {
   const [content, setContent] = useState("");
   const [savedContent, setSavedContent] = useState("");
   const [messages, setMessages] = useState(() => localValue("syntaxa.messages", []));
+  const [conversations, setConversations] = useState(() => localValue("syntaxa.conversations", []));
+  const [activeConversationId, setActiveConversationId] = useState(() => localValue("syntaxa.activeConversationId", "session-" + Date.now()));
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -240,6 +391,8 @@ export default function App() {
 
   // Refs so the async send()/agent-event handler always see current values
   // without having to re-subscribe effects or re-create send() every render.
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
   const projectRef = useRef(project);
   const selectedFileRef = useRef(selectedFile);
   const contentRef = useRef(content);
@@ -266,6 +419,8 @@ export default function App() {
 
   useEffect(() => { persist("syntaxa.project", project); }, [project]);
   useEffect(() => { persist("syntaxa.messages", messages.slice(-120)); }, [messages]);
+  useEffect(() => { persist("syntaxa.conversations", conversations.slice(0, 100)); }, [conversations]);
+  useEffect(() => { persist("syntaxa.activeConversationId", activeConversationId); }, [activeConversationId]);
   useEffect(() => { persist("syntaxa.profile", profile); }, [profile]);
   useEffect(() => { document.documentElement.dataset.theme = settings.theme || "light"; }, [settings.theme]);
 
@@ -363,12 +518,9 @@ export default function App() {
     const agent = Boolean(options.agent) || (codingAction && projectTarget);
     if (agent && page !== "agent") setPage("agent");
 
-    setMessages((prev) => {
-      const next = prev.concat([{ role: "user", content: prompt, time: Date.now() }]);
-      // run the request against this authoritative `next`
-      runRequest(next);
-      return next;
-    });
+    const next = messages.concat([{ role: "user", content: prompt, time: Date.now() }]);
+    messagesRef.current = next;
+    setMessages(next);
     setInput("");
     setBusy(true);
     setError("");
@@ -425,7 +577,8 @@ export default function App() {
         setAgentRunning(false);
       }
     }
-  }, [busy, page, settings.provider, settings.geminiModel, settings.groqModel, files, saveFile, refresh]);
+    void runRequest(next);
+  }, [busy, page, settings.provider, settings.geminiModel, settings.groqModel, files, saveFile, refresh, messages]);
 
   const vision = useCallback(async () => {
     if (!window.syntaxa) { setError("Launch Syntaxa as a desktop app to capture the screen."); return; }
@@ -468,8 +621,49 @@ export default function App() {
   }, [settings, keys]);
 
   const newChat = useCallback(() => {
+    const current = messagesRef.current;
+    if (current.length) {
+      const id = activeConversationId || ("conversation-" + Date.now());
+      const record = {
+        id,
+        title: conversationTitle(current),
+        updatedAt: current[current.length - 1]?.time || Date.now(),
+        messages: current,
+      };
+      setConversations((previous) => [record, ...previous.filter((item) => item.id !== id)].slice(0, 100));
+    }
+    messagesRef.current = [];
     setMessages([]);
+    setActiveConversationId("session-" + Date.now());
     setPage("chat");
+    setError("");
+  }, [activeConversationId]);
+
+  const restoreConversation = useCallback((conversation) => {
+    const current = messagesRef.current;
+    if (current.length && activeConversationId !== conversation.id) {
+      const id = activeConversationId || ("conversation-" + Date.now());
+      const record = {
+        id,
+        title: conversationTitle(current),
+        updatedAt: current[current.length - 1]?.time || Date.now(),
+        messages: current,
+      };
+      setConversations((previous) => [record, ...previous.filter((item) => item.id !== id)].slice(0, 100));
+    }
+    const restored = Array.isArray(conversation.messages) ? conversation.messages : [];
+    messagesRef.current = restored;
+    setMessages(restored);
+    setActiveConversationId(conversation.id);
+    setPage("chat");
+    setError("");
+  }, [activeConversationId]);
+
+  const clearHistory = useCallback(() => {
+    messagesRef.current = [];
+    setMessages([]);
+    setConversations([]);
+    setActiveConversationId("session-" + Date.now());
     setError("");
   }, []);
 
@@ -655,7 +849,13 @@ export default function App() {
               )}
 
               {page === "history" && (
-                <HistoryPage key="history" messages={messages} newChat={newChat} setPage={setPage} />
+                <HistoryPage
+                  key="history"
+                  conversations={conversations}
+                  newChat={newChat}
+                  restoreConversation={restoreConversation}
+                  clearHistory={clearHistory}
+                />
               )}
             </AnimatePresence>
           </div>
@@ -806,6 +1006,16 @@ function ChatPage({
 }) {
   const isAgent = page === "agent";
   const textareaRef = useRef(null);
+  const messagesEndRef = useRef(null);
+
+  useEffect(() => {
+    const container = messagesEndRef.current?.parentElement;
+    if (!container) return;
+    container.scrollTo({
+      top: container.scrollHeight,
+      behavior: settings.animations ? "smooth" : "auto",
+    });
+  }, [messages.length, busy, agentEvents.length, settings.animations]);
 
   const handleKeyDown = (e) => {
     if (e.key === "Enter" && !e.shiftKey) {
@@ -848,7 +1058,7 @@ function ChatPage({
                 {m.role === "assistant" ? "Syntaxa" : profile.name}
                 <span>{formatTime(m.time)}</span>
               </div>
-              <pre className="message-text">{m.content}</pre>
+              <RichMessage content={m.content} />
             </div>
             <button type="button" className="copy-btn" onClick={() => copyMessage(m.content, i)} aria-label="Copy message">
               {copiedIndex === i ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}
@@ -864,6 +1074,7 @@ function ChatPage({
             </div>
           </div>
         )}
+        <div ref={messagesEndRef} />
       </div>
 
       {isAgent && (
@@ -1192,29 +1403,47 @@ function ModelsPage({ settings, setSettings, setPage }) {
   );
 }
 
-function HistoryPage({ messages, newChat, setPage }) {
-  const userMessages = useMemo(() => messages.filter((m) => m.role === "user"), [messages]);
+function HistoryPage({ conversations, newChat, restoreConversation, clearHistory }) {
   return (
     <motion.div className="page settings-page" {...pageMotion}>
       <div className="page-title-row">
-        <div><div className="eyebrow">Recent activity</div><h1>History</h1><p>Your recent messages on this device.</p></div>
-        <button type="button" className="secondary-btn" onClick={() => { if (window.confirm("Clear all local chat history?")) newChat(); }}>
-          <Trash2 size={15} aria-hidden="true" /> Clear history
-        </button>
+        <div>
+          <div className="eyebrow">Saved locally on this PC</div>
+          <h1>Conversation history</h1>
+          <p>Pick up an earlier chat or start something fresh.</p>
+        </div>
+        <div className="history-actions">
+          <button type="button" className="secondary-btn" onClick={() => {
+            if (window.confirm("Clear all saved conversations and the current chat?")) clearHistory();
+          }}>
+            <Trash2 size={15} aria-hidden="true" /> Clear history
+          </button>
+          <button type="button" className="primary-btn" onClick={newChat}>
+            <Plus size={15} aria-hidden="true" /> New chat
+          </button>
+        </div>
       </div>
       <div className="history-list">
-        {userMessages.map((m, i) => (
-          <button type="button" className="history-item" key={i} onClick={() => setPage("chat")}>
-            <MessageSquare size={16} aria-hidden="true" />
-            <span>{m.content}</span>
-            <small>{new Date(m.time).toLocaleString()}</small>
+        {conversations.map((conversation) => (
+          <button
+            type="button"
+            className="history-item"
+            key={conversation.id}
+            onClick={() => restoreConversation(conversation)}
+          >
+            <MessageSquare size={17} aria-hidden="true" />
+            <span className="history-item-copy">
+              <b>{conversation.title || "Untitled conversation"}</b>
+              <small>{(conversation.messages || []).length} messages · {new Date(conversation.updatedAt || Date.now()).toLocaleString()}</small>
+            </span>
+            <ChevronRight size={16} aria-hidden="true" />
           </button>
         ))}
-        {userMessages.length === 0 && (
+        {conversations.length === 0 && (
           <div className="empty-state">
             <History size={28} aria-hidden="true" />
-            <h3>No history yet</h3>
-            <p>Your recent conversations will appear here.</p>
+            <h3>No saved conversations yet</h3>
+            <p>When you start a new chat, your previous conversation will be saved here.</p>
           </div>
         )}
       </div>
