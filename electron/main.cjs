@@ -3,6 +3,7 @@ const path = require("node:path");
 const fs = require("node:fs/promises");
 const { spawn } = require("node:child_process");
 const crypto = require("node:crypto");
+const { PROVIDERS, ENV_KEYS, fetchProvider, compareCatalog } = require("./model-catalog.cjs");
 const activeAgents = new Map();
 
 const isDev = !app.isPackaged;
@@ -13,7 +14,7 @@ function settingsPath() { return path.join(app.getPath("userData"), "settings.js
 async function readSettingsFile() {
   try { return JSON.parse(await fs.readFile(settingsPath(), "utf8")); }
   catch {
-    return { provider: "groq", groqModel: "openai/gpt-oss-120b", geminiModel: "gemini-3.8-flash", theme: "dark", animations: true, fontSize: 14 };
+    return { provider: "groq", groqModel: "openai/gpt-oss-120b", geminiModel: "gemini-3.8-flash", openrouterModel: "", autoModelUpdates: true, theme: "dark", animations: true, fontSize: 14 };
   }
 }
 async function writeSettingsFile(value) {
@@ -51,6 +52,8 @@ function createWindow() {
 }
 app.whenReady().then(() => {
   createWindow();
+  void refreshModelCatalogIfDue();
+  setInterval(() => { void refreshModelCatalogIfDue(); }, 60 * 60 * 1000);
   app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
 });
 app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(); });
@@ -58,37 +61,144 @@ app.on("window-all-closed", () => { if (process.platform !== "darwin") app.quit(
 ipcMain.handle("app:version", () => app.getVersion());
 ipcMain.handle("settings:get", async () => {
   const value = await readSettingsFile();
-  const groqFromEnvironment = Boolean(process.env.GROQ_API_KEY);
-  const geminiFromEnvironment = Boolean(process.env.GEMINI_API_KEY);
+  const configured = {};
+  const keySources = {};
+  for (const provider of PROVIDERS) {
+    const envName = ENV_KEYS[provider.id];
+    const fromEnvironment = Boolean(envName && process.env[envName]);
+    const fromDevice = Boolean(value[provider.id + "Key"]);
+    configured[provider.id] = provider.id === "openrouter" ? true : (fromEnvironment || fromDevice);
+    keySources[provider.id] = fromEnvironment ? "environment" : (fromDevice ? "device" : "missing");
+  }
   return {
     provider: value.provider || "groq",
     groqModel: value.groqModel || "openai/gpt-oss-120b",
     geminiModel: value.geminiModel || "gemini-3.8-flash",
+    openrouterModel: value.openrouterModel || "",
     theme: value.theme || "dark",
     animations: value.animations !== false,
     fontSize: value.fontSize || 14,
-    groqConfigured: groqFromEnvironment || Boolean(value.groqKey),
-    geminiConfigured: geminiFromEnvironment || Boolean(value.geminiKey),
-    groqKeySource: groqFromEnvironment ? "environment" : (value.groqKey ? "device" : "missing"),
-    geminiKeySource: geminiFromEnvironment ? "environment" : (value.geminiKey ? "device" : "missing")
+    autoModelUpdates: value.autoModelUpdates !== false,
+    providerConfigured: configured,
+    providerKeySources: keySources,
+    groqConfigured: configured.groq,
+    geminiConfigured: configured.gemini,
+    openrouterConfigured: Boolean(process.env.OPENROUTER_API_KEY || value.openrouterKey),
+    groqKeySource: keySources.groq,
+    geminiKeySource: keySources.gemini,
+    openrouterKeySource: keySources.openrouter
   };
 });
 ipcMain.handle("settings:save", async (_event, updates) => {
   const value = await readSettingsFile();
-  ["provider", "groqModel", "geminiModel", "theme", "animations", "fontSize"].forEach(key => {
+  ["provider", "groqModel", "geminiModel", "openrouterModel", "theme", "animations", "fontSize", "autoModelUpdates", "cloudflareAccountId"].forEach(key => {
     if (updates && Object.prototype.hasOwnProperty.call(updates, key)) value[key] = updates[key];
   });
   await writeSettingsFile(value);
+  if (updates && updates.autoModelUpdates === true) void refreshModelCatalogIfDue();
   return true;
 });
 ipcMain.handle("settings:key", async (_event, provider, key) => {
-  if (provider !== "groq" && provider !== "gemini") throw new Error("Unknown AI provider.");
+  if (!Object.prototype.hasOwnProperty.call(ENV_KEYS, provider)) throw new Error("Unknown AI provider.");
   const value = await readSettingsFile();
   if (key && key.trim()) value[provider + "Key"] = encryptKey(key.trim());
   else delete value[provider + "Key"];
   await writeSettingsFile(value);
   return true;
 });
+
+const modelCatalogPath = () => path.join(app.getPath("userData"), "model-catalog.json");
+let modelCatalogSyncPromise = null;
+
+async function readModelCatalog() {
+  try {
+    const value = JSON.parse(await fs.readFile(modelCatalogPath(), "utf8"));
+    return {
+      models: Array.isArray(value.models) ? value.models : [],
+      providers: Array.isArray(value.providers) ? value.providers : [],
+      updates: Array.isArray(value.updates) ? value.updates : [],
+      lastCheckedAt: value.lastCheckedAt || null
+    };
+  } catch {
+    return { models: [], providers: [], updates: [], lastCheckedAt: null };
+  }
+}
+
+function providerKey(providerId, settings) {
+  const envName = ENV_KEYS[providerId];
+  return (envName && process.env[envName]) || decryptKey(settings[providerId + "Key"]);
+}
+
+async function syncModelCatalog() {
+  if (modelCatalogSyncPromise) return modelCatalogSyncPromise;
+  modelCatalogSyncPromise = (async () => {
+    const settings = await readSettingsFile();
+    const previous = await readModelCatalog();
+    const timestamp = new Date().toISOString();
+    const syncedModels = [];
+    const successfulProviders = new Set();
+    const providerStates = [];
+
+    for (const provider of PROVIDERS) {
+      if (provider.supported === false) {
+        providerStates.push({ id: provider.id, name: provider.name, status: "unsupported", description: provider.description, modelCount: 0, lastSyncedAt: null });
+        continue;
+      }
+      const key = providerKey(provider.id, settings);
+      if (provider.auth && !key) {
+        providerStates.push({ id: provider.id, name: provider.name, status: "not_configured", description: provider.description, modelCount: previous.models.filter(model => model.providerId === provider.id).length, lastSyncedAt: null });
+        continue;
+      }
+      try {
+        const models = await fetchProvider(provider, key, settings);
+        syncedModels.push(...models);
+        successfulProviders.add(provider.id);
+        providerStates.push({ id: provider.id, name: provider.name, status: "connected", description: provider.description, modelCount: models.length, lastSyncedAt: timestamp });
+      } catch (error) {
+        const preserved = previous.models.filter(model => model.providerId === provider.id);
+        syncedModels.push(...preserved);
+        providerStates.push({ id: provider.id, name: provider.name, status: "error", description: provider.description, modelCount: preserved.length, lastSyncedAt: null, error: String(error.message || "Sync failed").slice(0, 240) });
+      }
+    }
+
+    const retained = previous.models.filter(model => !successfulProviders.has(model.providerId));
+    const currentModels = retained.concat(syncedModels).sort((a, b) => a.providerName.localeCompare(b.providerName) || a.name.localeCompare(b.name));
+    const events = compareCatalog(previous.models, currentModels, successfulProviders, timestamp);
+    const store = {
+      models: currentModels,
+      providers: providerStates,
+      updates: events.concat(previous.updates || []).slice(0, 200),
+      lastCheckedAt: timestamp
+    };
+    await fs.mkdir(app.getPath("userData"), { recursive: true });
+    await fs.writeFile(modelCatalogPath(), JSON.stringify(store, null, 2), "utf8");
+    return store;
+  })();
+  try {
+    return await modelCatalogSyncPromise;
+  } finally {
+    modelCatalogSyncPromise = null;
+  }
+}
+
+async function refreshModelCatalogIfDue() {
+  try {
+    const settings = await readSettingsFile();
+    if (settings.autoModelUpdates === false) return;
+    const catalog = await readModelCatalog();
+    const last = catalog.lastCheckedAt ? Date.parse(catalog.lastCheckedAt) : 0;
+    if (!last || Date.now() - last >= 24 * 60 * 60 * 1000) await syncModelCatalog();
+  } catch (error) {
+    console.error("[Syntaxa] Model catalog update failed:", error.message);
+  }
+}
+
+ipcMain.handle("models:get", async () => {
+  const catalog = await readModelCatalog();
+  const settings = await readSettingsFile();
+  return { ...catalog, autoUpdateEnabled: settings.autoModelUpdates !== false, nextCheckAt: catalog.lastCheckedAt && settings.autoModelUpdates !== false ? new Date(Date.parse(catalog.lastCheckedAt) + 24 * 60 * 60 * 1000).toISOString() : null };
+});
+ipcMain.handle("models:sync", async () => syncModelCatalog());
 
 async function requestGroq(config, payload) {
   // Environment variables override the encrypted per-device key.
@@ -106,6 +216,24 @@ async function requestGroq(config, payload) {
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error((data.error && data.error.message) || ("Groq request failed (" + response.status + ")."));
+  return (data.choices && data.choices[0] && data.choices[0].message.content) || "The model returned an empty response.";
+}
+async function requestOpenRouter(config, payload) {
+  const key = process.env.OPENROUTER_API_KEY || decryptKey(config.openrouterKey);
+  if (!key) throw new Error("OpenRouter API key is missing. Add it in Settings → AI providers.");
+  const model = payload.model || config.openrouterModel;
+  if (!model) throw new Error("Choose an OpenRouter model in AI Updates before starting a chat.");
+  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: "Bearer " + key,
+      "X-Title": "Syntaxa AI"
+    },
+    body: JSON.stringify({ model, messages: payload.messages, temperature: 0.3 })
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok) throw new Error((data.error && data.error.message) || ("OpenRouter request failed (" + response.status + ")."));
   return (data.choices && data.choices[0] && data.choices[0].message.content) || "The model returned an empty response.";
 }
 async function requestGemini(config, payload) {
@@ -134,7 +262,10 @@ ipcMain.handle("ai:chat", async (_event, payload) => {
   if (!payload || !Array.isArray(payload.messages)) throw new Error("Invalid chat request.");
   const config = await readSettingsFile();
   const provider = payload.provider || config.provider || "groq";
-  return provider === "gemini" ? requestGemini(config, payload) : requestGroq(config, payload);
+  if (provider === "gemini") return requestGemini(config, payload);
+  if (provider === "openrouter") return requestOpenRouter(config, payload);
+  if (provider === "groq") return requestGroq(config, payload);
+  throw new Error("Unsupported chat provider.");
 });
 
 
@@ -279,24 +410,30 @@ async function executeAgentTool(root, toolName, args) {
   if (toolName === "run_project_command") return await executeAgentCommand(root, args.command, args.shell || "cmd");
   throw new Error("Unknown agent tool: " + toolName);
 }
-async function runGroqAgent(config, payload, controller) {
-  const key = process.env.GROQ_API_KEY || decryptKey(config.groqKey);
-  if (!key) throw new Error("Groq API key is missing. Add it in Settings → AI providers.");
-  const model = payload.model || config.groqModel || "openai/gpt-oss-120b";
+async function runOpenAICompatibleAgent(config, payload, controller, providerId) {
+  const envName = ENV_KEYS[providerId];
+  const key = (envName && process.env[envName]) || decryptKey(config[providerId + "Key"]);
+  if (!key) throw new Error((providerId === "openrouter" ? "OpenRouter" : "Groq") + " API key is missing. Add it in Settings → AI providers.");
+  const isOpenRouter = providerId === "openrouter";
+  const model = payload.model || (isOpenRouter ? config.openrouterModel : config.groqModel);
+  if (!model) throw new Error("Choose an OpenRouter model in AI Updates before starting an agent task.");
+  const endpoint = isOpenRouter ? "https://openrouter.ai/api/v1/chat/completions" : "https://api.groq.com/openai/v1/chat/completions";
   const messages = [{ role: "system", content: payload.systemPrompt }, ...(payload.messages || []).map(message => ({ role: message.role, content: message.content }))];
   for (let round = 0; round < 12; round++) {
     ensureAgentRunning(controller);
     emitAgent("thinking", { label: round === 0 ? "Planning the task" : "Reviewing tool results", round: round + 1 });
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    const headers = { "Content-Type": "application/json", Authorization: "Bearer " + key };
+    if (isOpenRouter) headers["X-Title"] = "Syntaxa AI";
+    const response = await fetch(endpoint, {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },
+      headers,
       body: JSON.stringify({ model, messages, tools: GROQ_AGENT_TOOLS, tool_choice: "auto", parallel_tool_calls: false, temperature: 0.2 }),
       signal: controller.signal
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error((data.error && data.error.message) || ("Groq agent request failed (" + response.status + ")."));
+    if (!response.ok) throw new Error((data.error && data.error.message) || ((isOpenRouter ? "OpenRouter" : "Groq") + " agent request failed (" + response.status + ")."));
     const message = data.choices && data.choices[0] && data.choices[0].message;
-    if (!message) throw new Error("Groq returned an empty agent response.");
+    if (!message) throw new Error((isOpenRouter ? "OpenRouter" : "Groq") + " returned an empty agent response.");
     const calls = message.tool_calls || [];
     if (!calls.length) return message.content || "Task finished, but the model returned no text.";
     messages.push(message);
@@ -318,6 +455,12 @@ async function runGroqAgent(config, payload, controller) {
     }
   }
   throw new Error("Syntaxa reached the 12-step tool limit. Ask it to continue with the remaining work.");
+}
+async function runGroqAgent(config, payload, controller) {
+  return runOpenAICompatibleAgent(config, payload, controller, "groq");
+}
+async function runOpenRouterAgent(config, payload, controller) {
+  return runOpenAICompatibleAgent(config, payload, controller, "openrouter");
 }
 async function runGeminiAgent(config, payload, controller) {
   const key = process.env.GEMINI_API_KEY || decryptKey(config.geminiKey);
@@ -386,7 +529,9 @@ ipcMain.handle("agent:run", async (event, payload) => {
     const agentPayload = { ...payload, systemPrompt };
     const result = provider === "gemini"
       ? await runGeminiAgent(config, agentPayload, controller)
-      : await runGroqAgent(config, agentPayload, controller);
+      : provider === "openrouter"
+        ? await runOpenRouterAgent(config, agentPayload, controller)
+        : await runGroqAgent(config, agentPayload, controller);
     emitAgent("task_finished", { label: "Task completed" });
     return result;
   } catch (error) {
