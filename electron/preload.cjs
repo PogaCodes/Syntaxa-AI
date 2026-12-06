@@ -4,6 +4,8 @@ contextBridge.exposeInMainWorld("syntaxa", {
   getSettings: () => ipcRenderer.invoke("settings:get"),
   saveSettings: (value) => ipcRenderer.invoke("settings:save", value),
   saveApiKey: (provider, key) => ipcRenderer.invoke("settings:key", provider, key),
+  getModelCatalog: () => ipcRenderer.invoke("models:get"),
+  syncModelCatalog: () => ipcRenderer.invoke("models:sync"),
   chat: (payload) => ipcRenderer.invoke("ai:chat", payload),
   runAgent: (payload) => ipcRenderer.invoke("agent:run", payload),
   cancelAgent: () => ipcRenderer.invoke("agent:cancel"),
