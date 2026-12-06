@@ -390,6 +390,14 @@ export default function App() {
   const [copiedIndex, setCopiedIndex] = useState(-1);
   const [updateStatus, setUpdateStatus] = useState({ status: "idle", version: "", percent: 0, message: "" });
 
+  // State used by the chat and project-management UI.
+  const [activeTitle, setActiveTitle] = useState("");
+  const [pendingAttachments, setPendingAttachments] = useState([]);
+  const [recentProjects, setRecentProjects] = useState(() => {
+    const stored = localValue("syntaxa.recentProjects", []);
+    return Array.isArray(stored) ? stored.filter((item) => item && typeof item.path === "string") : [];
+  });
+
   // Refs so the async send()/agent-event handler always see current values
   // without having to re-subscribe effects or re-create send() every render.
   const messagesRef = useRef(messages);
@@ -407,6 +415,18 @@ export default function App() {
   const ready = settings.provider === "gemini" ? settings.geminiConfigured : settings.groqConfigured;
   const currentNav = useMemo(() => NAV.find((n) => n[0] === page), [page]);
   const rootName = useMemo(() => (project ? fileName(project) : ""), [project]);
+
+  const sidebarConversations = useMemo(() => {
+    const current = messages.length ? [{
+      id: activeConversationId,
+      title: activeTitle || conversationTitle(messages),
+      updatedAt: messages[messages.length - 1]?.time || Date.now(),
+      messages,
+    }] : [];
+    return current
+      .concat(conversations.filter((item) => item && item.id !== activeConversationId))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }, [messages, conversations, activeConversationId, activeTitle]);
 
   /* --------------------------- lifecycle --------------------------- */
 
@@ -433,6 +453,7 @@ export default function App() {
   useEffect(() => { persist("syntaxa.project", project); }, [project]);
   useEffect(() => { persist("syntaxa.messages", messages.slice(-120)); }, [messages]);
   useEffect(() => { persist("syntaxa.conversations", conversations.slice(0, 100)); }, [conversations]);
+  useEffect(() => { persist("syntaxa.recentProjects", recentProjects.slice(0, 20)); }, [recentProjects]);
   useEffect(() => { persist("syntaxa.activeConversationId", activeConversationId); }, [activeConversationId]);
   useEffect(() => { persist("syntaxa.profile", profile); }, [profile]);
   useEffect(() => { document.documentElement.dataset.theme = settings.theme || "light"; }, [settings.theme]);
@@ -481,6 +502,10 @@ export default function App() {
 
   const activateProject = useCallback(async (root) => {
     if (!root) return false;
+    setRecentProjects((previous) => [
+      { path: root, name: fileName(root), lastOpened: Date.now() },
+      ...previous.filter((item) => item.path !== root),
+    ].slice(0, 20));
     if (projectRef.current && projectRef.current !== root && savedContentRef.current !== contentRef.current && selectedFileRef.current) {
       const proceed = window.confirm("Your editor has unsaved changes. Switch projects anyway?");
       if (!proceed) return false;
