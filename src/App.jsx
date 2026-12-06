@@ -366,13 +366,19 @@ export default function App() {
     theme: "dark", animations: true, fontSize: 14, groqConfigured: false, geminiConfigured: false,
   });
   const [keys, setKeys] = useState({ groq: "", gemini: "" });
-  const [project, setProject] = useState(() => localValue("syntaxa.project", ""));
+  const [project, setProject] = useState(() => { const value = localValue("syntaxa.project", ""); return typeof value === "string" ? value : ""; });
   const [files, setFiles] = useState([]);
   const [selectedFile, setSelectedFile] = useState("");
   const [content, setContent] = useState("");
   const [savedContent, setSavedContent] = useState("");
-  const [messages, setMessages] = useState(() => localValue("syntaxa.messages", []));
-  const [conversations, setConversations] = useState(() => localValue("syntaxa.conversations", []));
+  const [messages, setMessages] = useState(() => {
+    const value = localValue("syntaxa.messages", []);
+    return Array.isArray(value) ? value.filter((item) => item && typeof item === "object" && (item.role === "user" || item.role === "assistant")) : [];
+  });
+  const [conversations, setConversations] = useState(() => {
+    const value = localValue("syntaxa.conversations", []);
+    return Array.isArray(value) ? value.filter((item) => item && typeof item === "object" && typeof item.id === "string" && Array.isArray(item.messages)) : [];
+  });
   const [activeConversationId, setActiveConversationId] = useState(() => localValue("syntaxa.activeConversationId", "session-" + Date.now()));
   const [input, setInput] = useState("");
   const [busy, setBusy] = useState(false);
@@ -380,7 +386,10 @@ export default function App() {
   const [shell, setShell] = useState("cmd");
   const [command, setCommand] = useState("");
   const [terminalText, setTerminalText] = useState("Syntaxa Terminal\nOpen a project folder to begin.\n");
-  const [profile, setProfile] = useState(() => localValue("syntaxa.profile", { name: "Developer", initials: "D" }));
+  const [profile, setProfile] = useState(() => {
+    const value = localValue("syntaxa.profile", {});
+    return { name: "Developer", initials: "D", ...(value && typeof value === "object" ? value : {}) };
+  });
   const [version, setVersion] = useState("0.1.0");
   const [collapsed, setCollapsed] = useState(false);
   const [agentEvents, setAgentEvents] = useState([]);
