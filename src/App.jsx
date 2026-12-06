@@ -423,12 +423,8 @@ export default function App() {
     window.syntaxa.getUpdateStatus().then((status) => {
       if (active) setUpdateStatus(status);
     }).catch(() => {});
-    const timer = window.setTimeout(() => {
-      if (active) window.syntaxa.checkForUpdates?.().catch(() => {});
-    }, 4500);
     return () => {
       active = false;
-      window.clearTimeout(timer);
       unsubscribe?.();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
